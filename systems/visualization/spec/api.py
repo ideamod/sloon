@@ -76,7 +76,8 @@ class VisualizationAPI(Protocol):
           wrapping. Other C0 and C1 control characters and DEL are omitted
           from display text. An absent title, empty title, or title made empty
           by omitting controls uses ``NodeRender.title``, with the same text
-          handling. If that result is empty, the interior is blank.
+          handling. ``NodeRender.override_title`` gives the render title
+          precedence. If the final title is empty, the interior is blank.
         - ``weight``: Text accepted by Python's ``int()``, including its
           configured conversion limit, is used by Mind Map Projection for neighbor
           ordering and, for roots, component ordering. Absent or unconvertible
@@ -99,7 +100,9 @@ class VisualizationAPI(Protocol):
 
         Visualization ignores other keys, including ``param``, ``note``,
         and ``tags``. Built-in Copy interprets its own ``param`` through Nodes
-        and can return an inherited title.
+        and can return an inherited title. Built-in External Node reads its
+        own param and the container's direct neighbors to supply its title
+        and border style.
         Visualization never calls ``NodeType.execute()`` and neither
         Visualization nor a conforming ``render()`` call modifies Graph or
         Nodes.
@@ -108,10 +111,11 @@ class VisualizationAPI(Protocol):
         existing wrapping and truncation behavior. When that title is absent
         or empty after removing unsupported controls,
         it uses ``NodeRender.title`` instead, allowing a copy node to inherit
-        the title supplied by the node it copies. ``NodeRender.border_style``
-        selects the border.
+        the title supplied by the node it copies. When
+        ``NodeRender.override_title`` is true, the renderer title is used in
+        all cases. ``NodeRender.border_style`` selects the border.
         The top-left border junction is replaced by the single-cell square
-        ``■`` for every node. Its foreground color is determined by the
+        ``■`` for solid, dashed, and double borders. Its foreground color is determined by the
         property set status through the corresponding ``status-icon-color-*``
         theme key. The default values are gray, blue, green, yellow, and red
         for ``none``, ``progress``, ``success``, ``warning``, and ``failure``.
@@ -119,29 +123,35 @@ class VisualizationAPI(Protocol):
         as to the rest of the node while its foreground remains determined
         exclusively by status. Selecting or deselecting a node does not
         modify its status. The square occupies the existing corner cell for
-        every border style, preserving node and envelope dimensions.
+        those border styles, preserving node and envelope dimensions.
         Assignment notes, tags, and weights are not displayed inside node
-        rectangles. Notes and tags do not affect wrapping, node dimensions,
-        geometry, layout, border style, or execution behavior.
+        rectangles. Visualization leaves interpretation of notes and tags to
+        node types.
         The supported styles and exact terminal translations are::
 
             solid:  horizontal ``─`` and vertical ``│``
             dashed: horizontal ``╌`` and vertical ``╎``
             double: horizontal ``═`` and vertical ``║``
+            tilde: ``~`` on top and bottom, ``│`` on the sides, normal border color
+            tilde_error: the same glyphs in bold red
 
         Solid and dashed borders use the corner glyphs ``┌``, ``┐``, ``└``,
         and ``┘``. Double borders use ``╔``, ``╗``, ``╚``, and ``╝``.
-        The status square replaces the upper-left corner for each style.
-        Border style changes only the glyphs. Dimensions, color, selection
-        styling, status styling, and edge placement follow the same rules
-        for every style. An unsupported border style or invalid ``NodeRender``
+        The tilde styles use square corners ``┌``, ``┐``, ``└``, and ``┘``
+        with the same color and boldness as the rest of the border. The
+        upper-left corner stays visible in the status square's usual cell.
+        Separator junctions use ``~``.
+        The error style overrides custom and selected border foreground colors.
+        Selection backgrounds, dimensions, and edge placement follow the same
+        rules for every style. An unsupported border style or invalid ``NodeRender``
         raises ``ValueError`` during opening or explicit refresh. Polling
         retains the last valid snapshot. Any node type can choose any style.
 
         A visible endpoint marked by Mind Map Projection for an omitted connection
         has a red lowercase ``o`` at every border cell, including corners
         and separator junctions. This takes precedence over the usual border
-        color, border style, and corner status square. Selection background,
+        color, border style, and corner status square. Tilde styles retain
+        their own border glyphs even for omitted endpoints. Selection background,
         text, and occupied size follow the usual rules.
 
         The visible main rectangle is exactly ``node_width`` terminal cells
@@ -299,8 +309,8 @@ class VisualizationAPI(Protocol):
         from ``GraphUIAPI``. It projects the active graph with Mind Map Projection,
         resolves each visible node type, and calls ``NodeType.render()`` for
         its border style. It never calls
-        ``NodeType.execute()``. Text is rewrapped from the property set title, or
-        from ``NodeRender.title`` when the property set title is empty, on every
+        ``NodeType.execute()``. Text is rewrapped using the title precedence
+        rules described in :meth:`VisualizationAPI.run` on every
         successful refresh, including after width, height, or property set
         changes.
 
@@ -424,8 +434,9 @@ def open_visualization(
     It calculates Mind Map Projection, resolves visible node types, and calls
     ``NodeType.render()``. It then accepts the supplied layout and geometry as
     the initial visible display snapshot. The property set title is the primary
-    source of text inside each node, with ``NodeRender.title`` as the fallback
-    described in :meth:`VisualizationAPI.run`. ``NodeRender.border_style``
+    source of text inside each node unless ``NodeRender.override_title`` is
+    true. Missing or empty titles use the fallback described in
+    :meth:`VisualizationAPI.run`. ``NodeRender.border_style``
     supplies the border style. The viewer retains the supplied dependencies
     for refresh, but creates no persistence, opens no SQLite connection, and takes
     ownership of none of them.

@@ -26,11 +26,16 @@ class NodeRender:
 
         border_style:
             Visual border style. Supported values:
-            "solid", "dashed", and "double".
+            "solid", "dashed", "double", "tilde", and "tilde_error".
+
+        override_title:
+            Use this title even when a stored title is present. By default,
+            the render title is a fallback.
     """
 
     title: str
     border_style: str = "solid"
+    override_title: bool = False
 
 
 @dataclass(frozen=True)
@@ -150,13 +155,27 @@ The built-in "container" type returns a double border and the fallback title
 "Container". Its execute method has no effect. Control owns navigation and
 membership operations.
 
+External Node
+-------------
+The built-in ``external_node`` always supplies the title ``tag:<param>`` and
+overrides the stored title. Missing param uses the empty string. Resolve the
+node's immediate container from its stored ``container_id``. A missing or
+invalid container reference is unresolved. For a valid container, use the
+union of its direct inputs and outputs. Compare each neighbor's stored
+``tags`` string with ``param`` exactly, including commas and whitespace. An
+absent ``tags`` property has no match. Exactly one distinct matching node
+produces ``tilde``. Any other count produces ``tilde_error``.
+
+Resolve on each render. Rendering never writes graph data or caches a
+resolved ID. Execution has no effect.
+
 Testing Contract
 ----------------
 The Node Types contract test suite must:
 
 - Test shared infrastructure: resolver, discovery, protocol,
   context, fallback, and error handling.
-- Test the behavior of void, text, copy, and container.
+- Test the behavior of void, text, copy, container, and external_node.
 - Not require dedicated behavioral tests for file, link,
   agent, or any future custom types.
 - Allow custom types to maintain independent test suites.

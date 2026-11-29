@@ -69,10 +69,13 @@ def _load_theme(path: Path = _THEME_PATH) -> dict[str, str]:
     return theme
 _LINE_BREAKS = re.compile(r"\r\n|\r|\n")
 _TITLE_CONTROLS = re.compile(r"[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_TILDE_BORDER = ("~", "│", "┌", "┐", "└", "┘", "~", "~")
 _BORDER_GLYPHS = {
     "solid": ("─", "│", "┌", "┐", "└", "┘", "┬", "┴"),
     "dashed": ("╌", "╎", "┌", "┐", "└", "┘", "┬", "┴"),
     "double": ("═", "║", "╔", "╗", "╚", "╝", "╦", "╩"),
+    "tilde": _TILDE_BORDER,
+    "tilde_error": _TILDE_BORDER,
 }
 _STATUS_STYLES = frozenset(("none", "progress", "success", "warning", "failure"))
 
@@ -201,11 +204,15 @@ def _read_presentations(
             raise ValueError("node type render must return NodeRender")
         if not isinstance(presentation.title, str):
             raise ValueError("node render title must be a string")
+        if type(presentation.override_title) is not bool:
+            raise ValueError("node render override_title must be a boolean")
         if presentation.border_style not in _BORDER_GLYPHS:
             raise ValueError(
                 f"unsupported node border style: {presentation.border_style!r}"
             )
-        titles[node_id] = title or _TITLE_CONTROLS.sub("", presentation.title)
+        if presentation.override_title or not title:
+            title = _TITLE_CONTROLS.sub("", presentation.title)
+        titles[node_id] = title
         border_styles[node_id] = presentation.border_style
         statuses[node_id] = status if status in _STATUS_STYLES else "none"
         colors[node_id] = properties.get("color", "")
@@ -620,14 +627,17 @@ def _render_snapshot(snapshot: _Snapshot, theme: Mapping[str, str] | None = None
                 color_key += "-selected"
             border_color = theme.get(color_key, border_color)
         style = Style(color=theme["text-color-selected" if selected else "text-color-normal"], bgcolor=background, bold=selected)
-        omitted = node in snapshot.omitted_node_ids
-        if omitted:
+        node_border = snapshot.border_styles[node]
+        tilde = node_border in ("tilde", "tilde_error")
+        error_border = node_border == "tilde_error"
+        omitted = not tilde and node in snapshot.omitted_node_ids
+        if omitted or error_border:
             border_color = "#FF0000"
-        border_style = Style(color=border_color, bgcolor=background, bold=selected)
+        border_style = Style(color=border_color, bgcolor=background, bold=selected or error_border)
         (
             horizontal, vertical, top_left, top_right, bottom_left, bottom_right,
             top_junction, bottom_junction,
-        ) = ("o",) * 8 if omitted else _BORDER_GLYPHS[snapshot.border_styles[node]]
+        ) = ("o",) * 8 if omitted else _BORDER_GLYPHS[node_border]
         if node in snapshot.indicator_nodes:
             title_width = snapshot.node_width - 5
             put(
@@ -668,7 +678,7 @@ def _render_snapshot(snapshot: _Snapshot, theme: Mapping[str, str] | None = None
                 bottom_left + horizontal * (snapshot.node_width - 2) + bottom_right,
                 border_style,
             )
-        if not omitted:
+        if not omitted and not tilde:
             indicator_style = Style(color=theme[f"status-icon-color-{snapshot.statuses[node]}"], bgcolor=background, bold=selected)
             put(main_x, main_y, "■", indicator_style)
         if snapshot.show_node_ids:

@@ -44,7 +44,7 @@ def test_node_render_is_immutable_and_defaults_to_solid():
 
 @pytest.mark.parametrize(
     "identifier",
-    ["void", "text", "file", "link", "agent", "copy"],
+    ["void", "text", "file", "link", "agent", "copy", "external_node"],
 )
 def test_resolver_automatically_discovers_builtin_identifiers(identifier: str) -> None:
     assert resolve_node_type(identifier).type == identifier
@@ -213,6 +213,67 @@ def test_copy_inherits_current_target_title_without_copying_edges(context):
     assert nodes.get_all(context.node_id) == {"type": "copy", "param": param}
     assert nodes.get_all(target) == {"type": "text", "title": "After", "note": "Keep"}
     assert nodes.get_all(unrelated) == {}
+
+
+@pytest.mark.parametrize("direction", ["incoming", "outgoing", "both"])
+def test_external_node_resolves_distinct_container_neighbors_by_exact_tag(context, direction):
+    nodes = context.nodes
+    container = nodes.create_node(type="container")
+    tag = " α,b "
+    target = nodes.create_node(tags=tag, title="Target title")
+    nonmatching = nodes.create_node(tags=tag.strip())
+    nodes.connect(container, nonmatching)
+    if direction in ("incoming", "both"):
+        nodes.connect(target, container)
+    if direction in ("outgoing", "both"):
+        nodes.connect(container, target)
+    for key, value in {
+        "type": "external_node", "container_id": str(container),
+        "title": "Own title", "param": tag,
+    }.items():
+        nodes.set(context.node_id, key, value)
+    renderer = resolve_node_type("external_node")
+    before = {node: nodes.get_all(node) for node in nodes.list_nodes()}
+    edges = nodes.list_edges()
+
+    assert renderer.render(context) == NodeRender(f"tag:{tag}", "tilde", override_title=True)
+    assert renderer.execute(context) is None
+    assert {node: nodes.get_all(node) for node in nodes.list_nodes()} == before
+    assert nodes.list_edges() == edges
+
+
+def test_external_node_recomputes_missing_and_ambiguous_references_in_nested_container(context):
+    nodes = context.nodes
+    outer = nodes.create_node(type="container")
+    inner = nodes.create_node(type="container", container_id=str(outer))
+    ancestor_neighbor = nodes.create_node(tags="match")
+    first = nodes.create_node(tags="Match")
+    second = nodes.create_node(tags="match")
+    nodes.connect(outer, ancestor_neighbor)
+    nodes.connect(inner, first)
+    nodes.set(context.node_id, "param", "match")
+    nodes.connect(context.node_id, second)
+    renderer = resolve_node_type("external_node")
+    error = NodeRender("tag:match", "tilde_error", override_title=True)
+    valid = NodeRender("tag:match", "tilde", override_title=True)
+
+    assert renderer.render(context) == error  # No container.
+    nodes.set(context.node_id, "container_id", str(inner))
+    assert renderer.render(context) == error  # Wrong case and unrelated neighbors.
+    nodes.set(first, "tags", "match")
+    assert renderer.render(context) == valid
+    nodes.connect(second, inner)
+    assert renderer.render(context) == error  # Two distinct matches.
+    nodes.disconnect(inner, first)
+    assert renderer.render(context) == valid
+    nodes.delete_property(second, "tags")
+    assert renderer.render(context) == error
+
+
+def test_external_node_execution_never_uses_the_context(tmp_path):
+    nodes = Mock(spec=Nodes)
+    assert resolve_node_type("external_node").execute(NodeContext(1, tmp_path, nodes)) is None
+    assert nodes.mock_calls == []
 
 
 def test_copy_inherits_title_for_large_id_reported_present_by_nodes(tmp_path):

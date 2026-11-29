@@ -98,6 +98,21 @@ python -m pip install pytest
 python -m pytest
 ```
 
+### External Node References
+
+Set a node inside a container to type `external_node` and put the exact tag
+text in `param`. It matches a direct neighbor of the immediate container
+whose stored `tags` value equals `param`, including whitespace and commas.
+Connections in either direction count, and two connections to the same
+neighbor count once.
+
+The node displays `tag:<param>` with square corners, `~` across the top and
+bottom, and `│` on the sides.
+The border is bold red when there is no container or the reference has zero
+or multiple matches.
+Edits to tags and connections take effect automatically. Executing an
+`external_node` has no effect.
+
 ### Custom Node Types
 
 Create a package with an `__init__.py` under `~/.sloon/types/` and export
