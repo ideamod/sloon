@@ -1909,6 +1909,22 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("Execution failed: broken execution", status)
 
+    async def test_container_execution_error_is_reported_without_entering_container(self) -> None:
+        with closing(open_database(":memory:")) as connection:
+            nodes = Nodes(connection)
+            graph_ui = open_graph_ui(connection)
+            container = nodes.create_node(type="container")
+            graph_ui.select_node(container)
+            app = ControlApp(open_control(nodes, graph_ui, resolve_node_type, workspace_path=WORKSPACE_PATH))
+
+            async with app.run_test() as pilot:
+                await pilot.press("enter")
+                status = str(app.query_one("#status", Static).render())
+
+            self.assertEqual(status, f"Execution failed: Container {container} has no immediate member tagged 'execute'")
+            self.assertEqual(graph_ui.get_selected_node(), container)
+            self.assertEqual(graph_ui.get_active_container_id(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

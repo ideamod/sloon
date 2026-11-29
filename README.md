@@ -72,6 +72,11 @@ read longer text.
 | `:agent_input` | View the selected node's current full Agent Input in read-only Vim |
 | `:note` | Edit the selected node's stored note in Vim |
 
+Press Enter on a selected container to execute its one immediate member whose
+stored `tags` value is exactly `execute`. Control reports an error if zero or
+multiple members match, or if the member's execution fails. Press `g` to enter
+the container.
+
 ## CLI and agent integration
 
 To see available command-line options:

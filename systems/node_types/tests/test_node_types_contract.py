@@ -448,14 +448,72 @@ def test_copy_rejects_missing_current_node(context):
         resolve_node_type("copy").render(context)
 
 
-def test_container_renders_double_border_and_executes_nothing(context):
+def test_container_renders_double_border(context):
     nodes = context.nodes
     nodes.set(context.node_id, "type", "container")
     container = resolve_node_type("container")
 
     assert container.type == "container"
     assert container.render(context) == NodeRender(title="Container", border_style="double")
-    assert container.execute(context) is None
     assert nodes.get_all(context.node_id) == {"type": "container"}
     assert nodes.list_nodes() == [context.node_id]
     assert nodes.list_edges() == []
+
+
+def test_container_executes_only_the_immediate_member_with_the_exact_tag(context, user_type_packages):
+    user_type_packages("probe", f"""
+        class Probe:
+            type = "probe"
+
+            def render(self, context):
+                raise AssertionError("render called during execution")
+
+            def get_agent_input(self, context):
+                raise AssertionError("agent input called during execution")
+
+            def execute(self, context):
+                assert str(context.workspace_path) == {str(context.workspace_path)!r}
+                note = context.nodes.get(context.node_id, "note", "")
+                context.nodes.set(context.node_id, "note", note + "Executed")
+
+        node_type = Probe()
+    """)
+    nodes = context.nodes
+    container_id = str(context.node_id)
+    nodes.set(context.node_id, "type", "container")
+    member = nodes.create_node(type="probe", container_id=container_id, tags="execute", weight="-10")
+    nested = nodes.create_node(type="container", container_id=container_id)
+    nodes.create_node(type="probe", container_id=str(nested), tags="execute")
+    outside = nodes.create_node(type="probe", tags="execute")
+    nodes.connect(context.node_id, outside)
+    for tags in ("Execute", "execute ", "execute,other"):
+        nodes.create_node(type="probe", container_id=container_id, tags=tags, weight="100")
+
+    assert resolve_node_type("container").execute(context) is None
+    assert nodes.get_many(nodes.list_nodes(), ["note"]) == {
+        node_id: {"note": "Executed"} if node_id == member else {}
+        for node_id in nodes.list_nodes()
+    }
+
+
+@pytest.mark.parametrize(("matches", "message"), [(0, "no"), (2, "multiple")])
+def test_container_requires_one_immediate_execution_member(context, matches, message):
+    nodes = context.nodes
+    container_id = str(context.node_id)
+    nodes.set(context.node_id, "type", "container")
+    nested = nodes.create_node(type="container", container_id=container_id)
+    nodes.create_node(type="link", container_id=str(nested), tags="execute")
+    for _ in range(matches):
+        nodes.create_node(type="link", container_id=container_id, tags="execute")
+
+    with pytest.raises(ValueError, match=f"Container {container_id} has {message} immediate member.*'execute'"):
+        resolve_node_type("container").execute(context)
+
+
+def test_container_propagates_member_execution_errors(context, user_type_packages):
+    user_type_packages("custom", CUSTOM_TYPE.replace("raise NotImplementedError", 'raise RuntimeError("delegated failure")'))
+    context.nodes.set(context.node_id, "type", "container")
+    context.nodes.create_node(type="Custom", container_id=str(context.node_id), tags="execute")
+
+    with pytest.raises(RuntimeError, match="^delegated failure$"):
+        resolve_node_type("container").execute(context)

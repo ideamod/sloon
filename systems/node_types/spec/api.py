@@ -163,8 +163,19 @@ implemented node types.
 Container
 ---------
 The built-in "container" type returns a double border and the fallback title
-"Container". Its execute method has no effect. Control owns navigation and
-membership operations.
+"Container". Its agent input is empty. Control owns navigation and membership
+operations.
+
+On execution, find nodes whose stored ``container_id`` equals the decimal ID
+of the container and whose stored ``tags`` value is exactly ``execute``. Use
+only immediate members. Connections, weights, visibility, collapse state, and
+descendants of nested containers play no role in the lookup.
+
+Raise ValueError identifying the container when there is no matching member
+or more than one. With exactly one match, resolve that member's current type
+through the Node Type resolver, using Void if the type is absent. Delegate to
+its ``execute`` with the member's node ID, the same workspace path, and the
+same Nodes API. Propagate the member's execution errors unchanged.
 
 External Node
 -------------
