@@ -1,307 +1,129 @@
-"""Contract tests for pure visible graph projection."""
+"""Contract tests for the display forest projection."""
 
-import unittest
-from dataclasses import FrozenInstanceError
+import pytest
 
-from systems.visible_graph import (
-    VisibleGraph,
-    calculate_reveal_plan,
-    calculate_visible_graph,
+from systems.visible_graph import calculate_reveal_plan, calculate_visible_graph
+
+
+def test_depth_first_neighbors_use_weight_and_id_order():
+    nodes = [9, 8, 7, 6, 5, 4, 3, 2, 1]
+    edges = [(4, 1), (4, 8), (4, 3), (5, 3), (2, 4), (2, 3), (7, 6)]
+    properties = {
+        4: {"weight": "10"},
+        6: {"weight": "8"},
+        2: {"weight": "1"},
+        3: {"weight": "1"},
+        5: {"weight": "invalid"},
+        9: {"weight": "-1"},
+    }
+    graph = calculate_visible_graph(nodes, edges, set(), properties)
+
+    assert graph.forest.roots == (6, 1, 9)
+    assert graph.forest.children == {
+        1: (4,), 4: (2, 8), 2: (3,), 3: (5,), 5: (), 8: (), 6: (7,), 7: (), 9: (),
+    }
+    assert graph.nodes == (6, 7, 1, 4, 2, 3, 5, 8, 9)
+    assert graph.edges == ((4, 1), (4, 8), (5, 3), (2, 4), (2, 3), (7, 6))
+    assert graph.omitted_edges == ((4, 3),)
+    assert graph.omitted_node_ids == {3, 4}
+    shuffled = calculate_visible_graph(nodes[::-1], edges[::-1], set(), properties)
+    assert shuffled.forest == graph.forest
+    assert shuffled.omitted_edges == graph.omitted_edges
+
+
+def test_root_weights_reorder_components_without_changing_roots():
+    nodes = [8, 4, 7, 2, 3, 6, 1]
+    edges = [(2, 1), (1, 3), (1, 4), (8, 7)]
+    properties = {
+        1: {"weight": "-8"}, 2: {"weight": "9"}, 3: {"weight": "1"},
+        4: {"weight": "invalid"}, 6: {"weight": "20"}, 8: {"weight": "30"},
+    }
+    before = calculate_visible_graph(nodes, edges, set(), properties)
+    properties.update({
+        2: {"weight": "-9"}, 3: {"weight": "11"}, 8: {"weight": "1"},
+    })
+    reordered_branches = calculate_visible_graph(nodes, edges, set(), properties)
+    properties.update({
+        1: {"weight": "9"}, 6: {"weight": "-30"}, 7: {"weight": "9"},
+    })
+    after = calculate_visible_graph(nodes, edges, set(), properties)
+
+    assert before.forest.roots == before.visible_forest.roots == (6, 7, 1)
+    assert reordered_branches.forest.roots == before.forest.roots
+    assert after.forest.roots == after.visible_forest.roots == (1, 7, 6)
+    assert before.nodes == (6, 7, 8, 1, 2, 3, 4)
+    assert after.nodes == (1, 3, 4, 2, 7, 8, 6)
+    assert before.forest.children[1] == (2, 3, 4)
+    assert reordered_branches.forest.children == after.forest.children
+    assert reordered_branches.forest.children[1] == (3, 4, 2)
+
+
+def test_collapse_and_reveal_follow_tree_parentage_across_original_directions():
+    nodes = [1, 2, 3, 4, 5]
+    edges = [(2, 1), (2, 3), (3, 4), (1, 5)]
+    expanded = calculate_visible_graph(nodes, edges, set())
+    collapsed = calculate_visible_graph(nodes, edges, {1, 2, 3, 4, 99})
+
+    assert expanded.forest == collapsed.forest
+    assert collapsed.nodes == (1,)
+    assert collapsed.edges == ()
+    assert collapsed.visible_forest.children == {1: ()}
+    assert collapsed.collapsed_branch_ids == {1}
+    assert collapsed.omitted_edges == ()
+    assert collapsed.omitted_node_ids == set()
+    assert calculate_reveal_plan(collapsed, 4) == (1, 2, 3)
+    assert calculate_reveal_plan(collapsed, 1) == ()
+    assert calculate_reveal_plan(collapsed, 5) == (1,)
+    assert calculate_reveal_plan(collapsed, 99) is None
+    with pytest.raises(ValueError):
+        calculate_reveal_plan(collapsed, True)
+
+
+def test_omissions_survive_collapse_but_are_recomputed_after_a_graph_change():
+    nodes = [1, 2, 3]
+    edges = [(1, 2), (2, 3), (1, 3)]
+
+    hidden = calculate_visible_graph(nodes, edges, {2})
+    assert hidden.nodes == (1, 2)
+    assert hidden.edges == ((1, 2),)
+    assert hidden.omitted_edges == ((1, 3),)
+    assert hidden.omitted_node_ids == {1, 3}
+    assert calculate_reveal_plan(hidden, 3) == (2,)
+
+    changed = calculate_visible_graph(nodes, [(1, 2), (1, 3)], {2})
+    assert changed.nodes == (1, 2, 3)
+    assert changed.omitted_edges == ()
+    assert changed.omitted_node_ids == set()
+    assert changed.collapsed_branch_ids == set()
+    assert edges == [(1, 2), (2, 3), (1, 3)]
+
+
+def test_cycles_reciprocal_edges_and_self_loops_are_valid_stored_connections():
+    graph = calculate_visible_graph(
+        [3, 1, 2], [(3, 1), (2, 1), (1, 2), (2, 3), (2, 2)], set()
+    )
+    assert graph.nodes == (1, 2, 3)
+    assert graph.edges == ((1, 2), (2, 3))
+    assert graph.omitted_edges == ((2, 1), (2, 2), (3, 1))
+    assert graph.omitted_node_ids == {1, 2, 3}
+
+
+def test_empty_graph():
+    graph = calculate_visible_graph([], [], {10})
+    assert graph.nodes == graph.edges == graph.forest.roots == ()
+    assert graph.forest.children == {}
+    assert graph.omitted_node_ids == set()
+
+
+@pytest.mark.parametrize(
+    ("nodes", "edges", "collapsed"),
+    [
+        ((1,), [], set()), ([True], [], set()), ([1, 1], [], set()),
+        ([1], (), set()), ([1], [(1, 2)], set()), ([1], [[1, 1]], set()),
+        ([1], [(1,)], set()), ([1], [(1, True)], set()), ([1], [(1, 1)] * 2, set()),
+        ([1], [], []), ([1], [], {True}),
+    ],
 )
-
-
-class VisibleGraphContractTests(unittest.TestCase):
-    def test_reveal_plan_is_empty_for_already_visible_target(self) -> None:
-        self.assertEqual(
-            calculate_reveal_plan(
-                [1, 2, 3], [(1, 2), (2, 3)], {999}, 3
-            ),
-            (),
-        )
-
-    def test_reveal_plan_returns_none_for_missing_target(self) -> None:
-        self.assertIsNone(calculate_reveal_plan([1, 2], [(1, 2)], {1}, 999))
-
-    def test_reveal_plan_returns_single_collapsed_blocker(self) -> None:
-        self.assertEqual(
-            calculate_reveal_plan([1, 2, 3], [(1, 2), (2, 3)], {2}, 3),
-            (2,),
-        )
-
-    def test_reveal_plan_returns_serial_blockers_in_root_order(self) -> None:
-        self.assertEqual(
-            calculate_reveal_plan(
-                [1, 2, 3, 4],
-                [(1, 2), (2, 3), (3, 4)],
-                {1, 3},
-                4,
-            ),
-            (1, 3),
-        )
-
-    def test_reveal_plan_chooses_path_with_fewer_expansions(self) -> None:
-        self.assertEqual(
-            calculate_reveal_plan(
-                [1, 2, 3, 4, 6],
-                [(1, 2), (2, 3), (3, 6), (1, 4), (4, 6)],
-                {2, 3, 4},
-                6,
-            ),
-            (4,),
-        )
-
-    def test_reveal_plan_breaks_equal_cost_ties_by_stable_edge_order(self) -> None:
-        self.assertEqual(
-            calculate_reveal_plan(
-                [1, 2, 3, 4],
-                [(1, 3), (1, 2), (3, 4), (2, 4)],
-                {2, 3},
-                4,
-            ),
-            (3,),
-        )
-
-    def test_reveal_plan_shared_downstream_uses_existing_open_path(self) -> None:
-        self.assertEqual(
-            calculate_reveal_plan(
-                [1, 2, 3, 4, 5],
-                [(1, 2), (1, 3), (2, 4), (3, 4), (4, 5)],
-                {2},
-                5,
-            ),
-            (),
-        )
-
-    def test_reveal_plan_excludes_collapsed_target_itself(self) -> None:
-        self.assertEqual(
-            calculate_reveal_plan([1, 2, 3], [(1, 2), (2, 3)], {3}, 3),
-            (),
-        )
-
-    def test_reveal_plan_ignores_stale_collapsed_ids_and_preserves_inputs(self) -> None:
-        nodes = [1, 2, 3]
-        edges = [(1, 2), (2, 3)]
-        collapsed = {2, 999}
-
-        result = calculate_reveal_plan(nodes, edges, collapsed, 3)
-
-        self.assertEqual(result, (2,))
-        self.assertEqual(nodes, [1, 2, 3])
-        self.assertEqual(edges, [(1, 2), (2, 3)])
-        self.assertEqual(collapsed, {2, 999})
-
-    def test_reveal_plan_rejects_cycles_and_self_loops(self) -> None:
-        for nodes, edges, target in (
-            ([1], [(1, 1)], 1),
-            ([1, 2], [(1, 2), (2, 1)], 2),
-        ):
-            with self.subTest(edges=edges):
-                with self.assertRaises(ValueError):
-                    calculate_reveal_plan(nodes, edges, set(), target)
-
-    def test_reveal_plan_rejects_invalid_target_id(self) -> None:
-        for target in (True, 1.5, "1", None):
-            with self.subTest(target=target):
-                with self.assertRaises(ValueError):
-                    calculate_reveal_plan([1], [], set(), target)
-
-    def test_empty_graph(self) -> None:
-        self.assertEqual(
-            calculate_visible_graph([], [], set()),
-            VisibleGraph(nodes=(), edges=()),
-        )
-
-    def test_graph_without_collapsed_nodes_is_unchanged(self) -> None:
-        nodes = [4, 1, 3, 2]
-        edges = [(4, 3), (1, 3), (3, 2)]
-
-        result = calculate_visible_graph(nodes, edges, set())
-
-        self.assertEqual(result, VisibleGraph(tuple(nodes), tuple(edges)))
-
-    def test_collapsed_middle_of_single_chain_hides_descendants(self) -> None:
-        result = calculate_visible_graph(
-            [1, 2, 3, 4],
-            [(1, 2), (2, 3), (3, 4)],
-            {2},
-        )
-
-        self.assertEqual(result.nodes, (1, 2))
-        self.assertEqual(result.edges, ((1, 2),))
-
-    def test_collapse_recursively_hides_multiple_descendants(self) -> None:
-        result = calculate_visible_graph(
-            [1, 2, 3, 4, 5, 6],
-            [(1, 2), (2, 3), (2, 4), (3, 5), (4, 6)],
-            {2},
-        )
-
-        self.assertEqual(result, VisibleGraph((1, 2), ((1, 2),)))
-
-    def test_multiple_independent_components_are_traversed(self) -> None:
-        result = calculate_visible_graph(
-            [10, 1, 11, 2, 20],
-            [(10, 11), (1, 2)],
-            {10},
-        )
-
-        self.assertEqual(result.nodes, (10, 1, 2, 20))
-        self.assertEqual(result.edges, ((1, 2),))
-
-    def test_shared_descendant_remains_visible_through_open_path(self) -> None:
-        result = calculate_visible_graph(
-            [1, 2, 3, 4, 5],
-            [(1, 2), (1, 3), (2, 4), (3, 4), (4, 5)],
-            {2},
-        )
-
-        self.assertEqual(result.nodes, (1, 2, 3, 4, 5))
-        self.assertEqual(
-            result.edges,
-            ((1, 2), (1, 3), (3, 4), (4, 5)),
-        )
-
-    def test_nested_collapsed_nodes_behind_ancestor_remain_hidden(self) -> None:
-        result = calculate_visible_graph(
-            [1, 2, 3, 4, 5],
-            [(1, 2), (2, 3), (3, 4), (4, 5)],
-            {2, 4},
-        )
-
-        self.assertEqual(result, VisibleGraph((1, 2), ((1, 2),)))
-
-    def test_collapsed_root_remains_visible_and_stops_its_component(self) -> None:
-        result = calculate_visible_graph(
-            [1, 2, 3, 4],
-            [(1, 2), (3, 4)],
-            {1},
-        )
-
-        self.assertEqual(result.nodes, (1, 3, 4))
-        self.assertEqual(result.edges, ((3, 4),))
-
-    def test_collapsed_leaf_has_no_effect(self) -> None:
-        result = calculate_visible_graph(
-            [1, 2, 3],
-            [(1, 2), (2, 3)],
-            {3},
-        )
-
-        self.assertEqual(
-            result,
-            VisibleGraph((1, 2, 3), ((1, 2), (2, 3))),
-        )
-
-    def test_unknown_collapsed_ids_are_ignored(self) -> None:
-        collapsed = {999, -10}
-
-        result = calculate_visible_graph([1, 2], [(1, 2)], collapsed)
-
-        self.assertEqual(result, VisibleGraph((1, 2), ((1, 2),)))
-        self.assertEqual(collapsed, {999, -10})
-
-    def test_preserves_input_order_not_traversal_order(self) -> None:
-        nodes = [20, 10, 40, 30, 50]
-        edges = [(10, 30), (20, 40), (30, 50), (40, 50)]
-
-        result = calculate_visible_graph(nodes, edges, {10})
-
-        self.assertEqual(result.nodes, (20, 10, 40, 50))
-        self.assertEqual(result.edges, ((20, 40), (40, 50)))
-
-    def test_repeated_calculations_are_deterministic(self) -> None:
-        nodes = [1, 2, 3, 4]
-        edges = [(1, 2), (1, 3), (2, 4), (3, 4)]
-        collapsed = {2}
-
-        first = calculate_visible_graph(nodes, edges, collapsed)
-        second = calculate_visible_graph(list(nodes), list(edges), set(collapsed))
-
-        self.assertEqual(first, second)
-
-    def test_inputs_are_not_modified(self) -> None:
-        nodes = [1, 2, 3, 4]
-        edges = [(1, 2), (1, 3), (2, 4), (3, 4)]
-        collapsed = {2}
-        original_nodes = list(nodes)
-        original_edges = list(edges)
-        original_collapsed = set(collapsed)
-
+def test_rejects_malformed_input(nodes, edges, collapsed):
+    with pytest.raises(ValueError):
         calculate_visible_graph(nodes, edges, collapsed)
-
-        self.assertEqual(nodes, original_nodes)
-        self.assertEqual(edges, original_edges)
-        self.assertEqual(collapsed, original_collapsed)
-
-    def test_result_is_frozen(self) -> None:
-        result = calculate_visible_graph([1], [], set())
-
-        with self.assertRaises(FrozenInstanceError):
-            result.nodes = ()
-
-    def test_rejects_malformed_nodes(self) -> None:
-        invalid_nodes = (
-            (1, 2),
-            [1, 1],
-            [1, "2"],
-            [True],
-        )
-        for nodes in invalid_nodes:
-            with self.subTest(nodes=nodes):
-                with self.assertRaises(ValueError):
-                    calculate_visible_graph(nodes, [], set())
-
-    def test_rejects_malformed_edges(self) -> None:
-        invalid_edges = (
-            ((1, 2),),
-            [[1, 2]],
-            [(1,)],
-            [(1, 2, 3)],
-            [(1, "2")],
-            [(True, 2)],
-        )
-        for edges in invalid_edges:
-            with self.subTest(edges=edges):
-                with self.assertRaises(ValueError):
-                    calculate_visible_graph([1, 2, 3], edges, set())
-
-    def test_rejects_unknown_edge_endpoints(self) -> None:
-        for edges in ([(1, 2)], [(2, 1)]):
-            with self.subTest(edges=edges):
-                with self.assertRaises(ValueError):
-                    calculate_visible_graph([1], edges, set())
-
-    def test_rejects_duplicate_edges(self) -> None:
-        with self.assertRaises(ValueError):
-            calculate_visible_graph([1, 2], [(1, 2), (1, 2)], set())
-
-    def test_rejects_self_loops(self) -> None:
-        with self.assertRaises(ValueError):
-            calculate_visible_graph([1], [(1, 1)], set())
-
-    def test_rejects_directed_cycles(self) -> None:
-        invalid_edges = (
-            [(1, 2), (2, 1)],
-            [(1, 2), (2, 3), (3, 1)],
-        )
-        for edges in invalid_edges:
-            with self.subTest(edges=edges):
-                with self.assertRaises(ValueError):
-                    calculate_visible_graph([1, 2, 3], edges, set())
-
-    def test_rejects_malformed_collapsed_node_collections(self) -> None:
-        invalid_collapsed = (
-            [],
-            (1,),
-            frozenset({1}),
-            {"1"},
-            {True},
-        )
-        for collapsed in invalid_collapsed:
-            with self.subTest(collapsed=collapsed):
-                with self.assertRaises(ValueError):
-                    calculate_visible_graph([1], [], collapsed)
-
-
-if __name__ == "__main__":
-    unittest.main()

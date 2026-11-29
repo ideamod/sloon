@@ -22,9 +22,8 @@ def filter_container_graph(
 
     Keep only nodes whose properties.get("container_id", "") equals the
     effective ID, and only edges with both endpoints among those nodes.
-    Preserve node and edge order. Apply this filter before calculating collapse
-    visibility or reveal plans. The filtered edges also define whether a node
-    has outputs in its graph.
+    Preserve node and edge order. Apply this filter before constructing the
+    display forest.
     """
     ...
 
@@ -33,74 +32,53 @@ def calculate_visible_graph(
     nodes: list[int],
     edges: list[tuple[int, int]],
     collapsed_node_ids: set[int],
+    properties: dict[int, dict[str, str]] | None = None,
+    active_container_id: str = "",
 ) -> VisibleGraph:
-    """Return the graph visible through non-collapsed paths from its roots.
+    """Construct the display forest and its visible projection.
 
-    Input:
-        nodes: Unique integer node IDs in stable input order.
-        edges: Unique directed ``(source_id, target_id)`` pairs in stable
-            input order.
-        collapsed_node_ids: Integer IDs at which traversal stops. Unknown IDs
-            are ignored so persisted collapsed state may survive graph changes.
+    Filter membership through :func:`filter_container_graph`. Use undirected
+    adjacency to select the smallest node ID in each component as its root.
+    Order components by descending root weight, breaking ties by ascending
+    root ID. Weight changes can reorder components while their roots stay fixed.
 
-    Visibility:
-        - Roots are nodes with no incoming edges.
-        - Traversal starts from every root, so every independent component is
-          considered.
-        - Every reached node is visible.
-        - A reached collapsed node remains visible, but none of its outgoing
-          edges are traversed.
-        - A descendant hidden behind one collapsed path remains visible when
-          another path from a root reaches it without traversing outward from
-          a collapsed node.
-        - Output contains only input edges whose endpoints are visible and
-          whose source is not collapsed.
-        - Collapsing a leaf has no effect because it has no outgoing edges.
-        - Node and edge ordering is preserved from the inputs.
+    Visit each component depth-first. Order neighbors by descending integer
+    weight, breaking ties by ascending node ID. A missing or invalid textual
+    weight counts as zero for both neighbor and component ordering.
+    The connection used to discover a node becomes its display
+    parent connection and retains its stored direction. For reciprocal
+    connections to the same neighbor, use the lexicographically first directed
+    pair. Every active node appears exactly once in the full forest.
+    All remaining internal connections, including self-loops, are omitted.
+    Report them in directed-pair order and mark both endpoints, including
+    endpoints hidden by collapse. These marks are derived afresh on each call.
 
-    Validation:
-        - ``nodes`` and ``edges`` must be lists.
-        - Node IDs must be unique integers, excluding bool.
-        - Every edge must be a two-integer tuple referencing existing nodes.
-        - Duplicate edges, self-loops, and directed cycles are rejected.
-        - ``collapsed_node_ids`` must be a set containing only integer IDs,
-          excluding bool. Unknown integer IDs are valid and ignored.
-        - Invalid input raises ``ValueError``.
+    After constructing the full forest, walk it in preorder, stopping below
+    collapsed nodes. The visible forest contains the reached nodes and links
+    between display parents and their visible children. Report the visible
+    nodes in preorder, original directed edges in input order, and the visible
+    collapsed nodes that have display children. Hidden links remain tree links.
 
-    Scope:
-        - This calculation is pure and stateless.
-        - It does not mutate any supplied collection or graph data.
-        - It has no persistence, UI, layout, geometry, or rendering concerns.
-        - It depends on no other project system.
+    Node IDs must be unique integers and edges must be unique two-integer
+    tuples referencing existing nodes. Nodes and edges must be lists. Collapse
+    state is a set of integer IDs. Booleans are invalid and unknown collapsed
+    IDs are ignored. Directed cycles and self-loops are accepted. Invalid
+    graph input raises ValueError. This function never changes supplied inputs
+    or persisted state.
     """
     ...
 
 
 def calculate_reveal_plan(
-    nodes: list[int],
-    edges: list[tuple[int, int]],
-    collapsed_node_ids: set[int],
+    graph: VisibleGraph,
     target_node_id: int,
 ) -> tuple[int, ...] | None:
-    """Return the minimal collapsed-node expansion plan for a target.
+    """Return collapsed ancestors of the target in root-to-target order.
 
-    Apply the same input and directed-acyclic-graph validation as
-    :func:`calculate_visible_graph`. ``target_node_id`` must be an integer,
-    excluding bool. Validate the graph before returning for a missing target.
-
-    Return ``None`` when the target is not present in ``nodes``. Return an
-    empty tuple when the target is already visible. Otherwise return the
-    collapsed node IDs which must be expanded to make the target visible.
-
-    Minimize the number of expanded nodes. When multiple equal-cost plans
-    exist, choose deterministically by searching roots in node input order and
-    outgoing edges in edge input order, retaining the first equal-cost route
-    discovered. Return planned IDs in root-to-target order. The returned route
-    is only a visibility witness and does not define parentage or hierarchy.
-
-    A collapsed target is excluded because reaching it makes it visible;
-    collapse only stops traversal of its outgoing edges. Unknown collapsed IDs
-    are ignored. Do not mutate any supplied collection. This function is pure
-    and has no persistence, selection, layout, or rendering responsibilities.
+    Use the full display forest and its collapse state. Return None if the
+    target is outside the forest, and an empty tuple if it is already visible.
+    A collapsed target is already reached once its ancestors are expanded.
+    Target IDs must be integers, excluding bool. Invalid IDs raise ValueError.
+    This function does not mutate the projection or persist expansion.
     """
     ...

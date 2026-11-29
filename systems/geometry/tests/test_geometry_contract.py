@@ -160,6 +160,31 @@ class GeometryContractTests(unittest.TestCase):
         self.assertEqual(result.get_rect(4).x, 32)
         self.assertEqual(result.geometry.width, 44)
 
+    def test_translates_explicit_sparse_rows_and_columns(self) -> None:
+        layout = LogicalLayout((
+            ComponentLayout(
+                columns=((), (30, 10), (), (20, 40), ()),
+                row_indices=((), (1, 3), (), (0, 3), ()),
+            ),
+            ComponentLayout(columns=((), (), (), (50,), ())),
+        ))
+        result = calculate_geometry(
+            layout,
+            {30: Size(1, 2), 10: Size(1, 4), 20: Size(1, 3),
+             40: Size(1, 1), 50: Size(1, 1)},
+            column_gap=3,
+            row_gap=2,
+            component_gap=7,
+        )
+
+        self.assertEqual(result.geometry, Geometry({
+            20: Rect(18, 0, 12, 3),
+            30: Rect(0, 5, 12, 2),
+            10: Rect(0, 11, 12, 4),
+            40: Rect(18, 11, 12, 1),
+            50: Rect(18, 22, 12, 1),
+        }, 30, 23))
+
     def test_custom_gaps_are_respected(self) -> None:
         result = calculate_geometry(
             _layout(((1, 2), (3, 4)), ((5,), (6,))),

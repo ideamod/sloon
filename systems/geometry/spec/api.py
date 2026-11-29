@@ -29,7 +29,8 @@ def calculate_geometry(
     """Calculate physical geometry from a logical layout.
 
     Rules:
-        - Use the component, column, and node order from LogicalLayout.
+        - Translate the explicit node positions, occupied global columns,
+          component order, and component row counts supplied by LogicalLayout.
         - All coordinates and dimensions are non-negative integers.
         - Every node must have a Size with positive width and height.
         - Reject missing or extra node sizes.
@@ -37,11 +38,15 @@ def calculate_geometry(
           12 characters.
           Supplied widths are validated but do not affect placement.
         - All components share the same column X positions.
-        - Within each component, nodes at the same position in
+        - Within each component, nodes in the same logical row in
           different columns share the same Y coordinate.
-        - Row height is the maximum node height at that position
+        - Row height is the maximum node height at that logical row
           across all columns of the component.
-        - Components are stacked vertically in layout order.
+        - Unoccupied rows and columns contribute zero height or width.
+          Spacing applies at each logical row or column boundary between
+          occupied positions. Leading unoccupied rows also contribute row_gap.
+        - Components are stacked vertically in the supplied component order,
+          using the physical height of each component and component_gap.
         - Apply column_gap between columns, row_gap between rows,
           and component_gap between components. Defaults are 4 horizontal
           cells, zero unused rows within a component, and one empty row
@@ -55,6 +60,8 @@ def calculate_geometry(
           height=0.
 
     Validation:
+        - The layout must be a LogicalLayout snapshot. Logical Layout validates
+          node placement and component structure when constructing the snapshot.
         - Gaps must be non-negative integers.
         - node_width must be an integer of at least 3.
         - Sizes must contain exactly the nodes in the layout.

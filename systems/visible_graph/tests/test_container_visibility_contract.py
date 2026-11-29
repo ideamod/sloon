@@ -17,22 +17,20 @@ def test_visibility_filters_membership_before_collapse_and_reveal():
     }
 
     def project(active):
-        members, internal_edges, effective = filter_container_graph(
-            nodes, edges, properties, active,
-        )
-        assert effective == active
-        return calculate_visible_graph(members, internal_edges, {3, 6})
+        return calculate_visible_graph(nodes, edges, {3, 6}, properties, active)
 
     assert project("").nodes == (1, 2, 9)
     assert project("1").nodes == (3,)
     assert project("2").nodes == (8,)
     assert project("5").nodes == (6,)
     assert project("1").edges == ()
+    assert project("1").omitted_node_ids == set()
+    assert calculate_reveal_plan(project("1"), 4) == (3,)
+    assert calculate_reveal_plan(project("1"), 8) is None
+    expanded = calculate_visible_graph(nodes, edges, set(), properties, "1")
+    assert expanded.edges == ((3, 4), (3, 5))
+    assert expanded.forest == project("1").forest
 
-    members, internal_edges, _ = filter_container_graph(nodes, edges, properties, "1")
-    assert calculate_reveal_plan(members, internal_edges, {3, 6}, 4) == (3,)
-    assert calculate_reveal_plan(members, internal_edges, {3, 6}, 8) is None
-    assert calculate_visible_graph(members, internal_edges, set()).edges == ((3, 4), (3, 5))
 
 
 def test_invalid_active_ids_and_ancestry_fall_back_to_root():

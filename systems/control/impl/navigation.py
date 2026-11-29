@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from systems.graph_ui.spec.api import GraphUIAPI
@@ -91,8 +92,7 @@ class _Control:
         nodes, edges, _ = self._active_graph()
         if node_id not in nodes:
             return False
-        collapsed = self._graph_ui.get_collapsed_node_ids()
-        plan = calculate_reveal_plan(nodes, edges, collapsed, node_id)
+        plan = calculate_reveal_plan(self._visible_graph(nodes, edges), node_id)
         if plan is None:
             return False
         for collapsed_node_id in plan:
@@ -155,16 +155,7 @@ class _Control:
             self._graph_ui.select_node(selected)
             return selected
 
-        layout = calculate_layout(
-            list(visible_graph.nodes),
-            list(visible_graph.edges),
-            {
-                node_id: _weight(properties.get("weight", "0"))
-                for node_id, properties in self._nodes.get_many(
-                    list(visible_graph.nodes), ["weight"]
-                ).items()
-            },
-        )
+        layout = calculate_layout(visible_graph.visible_forest)
         lookup = {
             Direction.LEFT: layout.left,
             Direction.RIGHT: layout.right,
@@ -187,7 +178,7 @@ class _Control:
                 return None
             new_node = self._create_node(active_id)
             self._nodes.connect(selected, new_node)
-            self._graph_ui.select_node(new_node)
+            self.select_node(new_node)
         return new_node
 
     def create_input(self) -> int | None:
@@ -198,7 +189,7 @@ class _Control:
                 return None
             new_node = self._create_node(active_id)
             self._nodes.connect(new_node, selected)
-            self._graph_ui.select_node(new_node)
+            self.select_node(new_node)
         return new_node
 
     def create_node(self) -> int:
@@ -271,9 +262,12 @@ class _Control:
             edge = (selected, target_id)
             edges = self._nodes.list_edges()
             if edge not in edges:
+                order = TopologicalSorter()
+                for source, target in (*edges, edge):
+                    order.add(target, source)
                 try:
-                    calculate_layout(self._nodes.list_nodes(), [*edges, edge])
-                except ValueError:
+                    order.prepare()
+                except CycleError:
                     return False
             self._nodes.connect(*edge)
         return True
@@ -324,11 +318,11 @@ class _Control:
 
     def toggle_selected_collapse(self) -> bool | None:
         members, edges, _ = self._active_graph()
-        selected = self._existing_selection(self._visible_graph(members, edges))
-        if selected is None or not any(source == selected for source, _ in edges):
+        graph = self._visible_graph(members, edges)
+        selected = self._existing_selection(graph)
+        if selected is None or not graph.forest.children[selected]:
             return None
-        collapsed_node_ids = self._graph_ui.get_collapsed_node_ids()
-        collapsed = selected not in collapsed_node_ids
+        collapsed = selected not in graph.collapsed_node_ids
         self._graph_ui.set_node_collapsed(selected, collapsed)
         return collapsed
 
@@ -508,6 +502,7 @@ class _Control:
     def _visible_graph(self, nodes: list[int], edges: list[tuple[int, int]]) -> VisibleGraph:
         return calculate_visible_graph(
             nodes, edges, self._graph_ui.get_collapsed_node_ids(),
+            self._nodes.get_many(nodes, ["weight"]),
         )
 
     def _existing_selection(

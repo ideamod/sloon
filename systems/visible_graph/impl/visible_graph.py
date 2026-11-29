@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import heapq
+from types import MappingProxyType
 
-from systems.visible_graph.spec.schema import VisibleGraph
+from ..spec.schema import DisplayForest, VisibleGraph
 
 
 def filter_container_graph(
@@ -66,8 +66,6 @@ def _validate_inputs(
             raise ValueError("edge endpoints must be integers")
         if source not in known_nodes or target not in known_nodes:
             raise ValueError("edge endpoint does not exist")
-        if source == target:
-            raise ValueError("self-loops are not allowed")
         if edge in seen_edges:
             raise ValueError("edges must be unique")
         seen_edges.add(edge)
@@ -81,142 +79,119 @@ def _validate_inputs(
     return nodes, validated_edges, collapsed_node_ids
 
 
-def _graph_indexes(
-    nodes: list[int],
-    edges: list[tuple[int, int]],
-) -> tuple[dict[int, list[int]], dict[int, int]]:
-    children = {node_id: [] for node_id in nodes}
-    incoming_counts = {node_id: 0 for node_id in nodes}
-    for source, target in edges:
-        children[source].append(target)
-        incoming_counts[target] += 1
-    return children, incoming_counts
-
-
-def _validate_acyclic(
-    nodes: list[int],
-    children: dict[int, list[int]],
-    incoming_counts: dict[int, int],
-) -> None:
-    remaining_incoming = dict(incoming_counts)
-    ready = [node_id for node_id in nodes if remaining_incoming[node_id] == 0]
-    ready_index = 0
-    processed = 0
-    while ready_index < len(ready):
-        source = ready[ready_index]
-        ready_index += 1
-        processed += 1
-        for target in children[source]:
-            remaining_incoming[target] -= 1
-            if remaining_incoming[target] == 0:
-                ready.append(target)
-    if processed != len(nodes):
-        raise ValueError("graph must be acyclic")
+def _weight(properties: dict[str, str]) -> int:
+    value = properties.get("weight", "0")
+    if not isinstance(value, str):
+        return 0
+    try:
+        return int(value)
+    except ValueError:
+        return 0
 
 
 def calculate_visible_graph(
     nodes: list[int],
     edges: list[tuple[int, int]],
     collapsed_node_ids: set[int],
+    properties: dict[int, dict[str, str]] | None = None,
+    active_container_id: str = "",
 ) -> VisibleGraph:
-    """Return the ordered projection reachable through non-collapsed paths."""
-    validated_nodes, validated_edges, collapsed = _validate_inputs(
-        nodes,
-        edges,
-        collapsed_node_ids,
+    nodes, edges, collapsed = _validate_inputs(nodes, edges, collapsed_node_ids)
+    properties = {} if properties is None else properties
+    members, internal_edges, _ = filter_container_graph(
+        nodes, edges, properties, active_container_id,
     )
-    children, incoming_counts = _graph_indexes(
-        validated_nodes,
-        validated_edges,
-    )
-    _validate_acyclic(validated_nodes, children, incoming_counts)
+    node_priority = {
+        node: (-_weight(properties.get(node, {})), node) for node in members
+    }
 
-    visible: set[int] = set()
-    pending = [
-        node_id for node_id in validated_nodes if incoming_counts[node_id] == 0
-    ]
-    pending_index = 0
-    while pending_index < len(pending):
-        source = pending[pending_index]
-        pending_index += 1
-        if source in visible:
+    # An undirected neighbor can have two original directed connections.
+    neighbors: dict[int, dict[int, tuple[int, int]]] = {node: {} for node in members}
+    for source, target in sorted(internal_edges):
+        if source != target:
+            edge = (source, target)
+            neighbors[source].setdefault(target, edge)
+            neighbors[target].setdefault(source, edge)
+    neighbor_order = {
+        node: sorted(adjacency, key=node_priority.__getitem__, reverse=True)
+        for node, adjacency in neighbors.items()
+    }
+
+    roots: list[int] = []
+    children: dict[int, list[int]] = {}
+    parent_edges: dict[int, tuple[int, int]] = {}
+    for root in sorted(members):
+        if root in children:
             continue
-        visible.add(source)
-        if source not in collapsed:
-            pending.extend(children[source])
+        roots.append(root)
+        pending = [(root, None)]
+        while pending:
+            node, parent = pending.pop()
+            if node in children:
+                continue
+            children[node] = []
+            if parent is not None:
+                children[parent].append(node)
+                parent_edges[node] = neighbors[parent][node]
+            pending.extend(
+                (neighbor, node)
+                for neighbor in neighbor_order[node]
+                if neighbor not in children
+            )
 
+    roots.sort(key=node_priority.__getitem__)
+    tree_edges = set(parent_edges.values())
+    omitted_edges = tuple(sorted(set(internal_edges) - tree_edges))
+    visible_children: dict[int, tuple[int, ...]] = {}
+    visible_tree_edges: set[tuple[int, int]] = set()
+    collapsed_branches: set[int] = set()
+    pending_visible = roots[::-1]
+    while pending_visible:
+        node = pending_visible.pop()
+        if node in parent_edges:
+            visible_tree_edges.add(parent_edges[node])
+        if node in collapsed and children[node]:
+            visible_children[node] = ()
+            collapsed_branches.add(node)
+        else:
+            visible_children[node] = tuple(children[node])
+            pending_visible.extend(reversed(children[node]))
+
+    ordered_roots = tuple(roots)
     return VisibleGraph(
-        nodes=tuple(node_id for node_id in validated_nodes if node_id in visible),
-        edges=tuple(
-            edge
-            for edge in validated_edges
-            if edge[0] in visible
-            and edge[1] in visible
-            and edge[0] not in collapsed
+        forest=DisplayForest(
+            ordered_roots, MappingProxyType({node: tuple(ids) for node, ids in children.items()}),
         ),
+        visible_forest=DisplayForest(ordered_roots, MappingProxyType(visible_children)),
+        nodes=tuple(visible_children),
+        edges=tuple(edge for edge in internal_edges if edge in visible_tree_edges),
+        omitted_edges=omitted_edges,
+        omitted_node_ids=frozenset(node for edge in omitted_edges for node in edge),
+        collapsed_node_ids=frozenset(collapsed.intersection(children)),
+        collapsed_branch_ids=frozenset(collapsed_branches),
     )
 
 
 def calculate_reveal_plan(
-    nodes: list[int],
-    edges: list[tuple[int, int]],
-    collapsed_node_ids: set[int],
+    graph: VisibleGraph,
     target_node_id: int,
 ) -> tuple[int, ...] | None:
-    """Return the minimum-cost stable visibility route to a target."""
-    validated_nodes, validated_edges, collapsed = _validate_inputs(
-        nodes,
-        edges,
-        collapsed_node_ids,
-    )
-    children, incoming_counts = _graph_indexes(
-        validated_nodes,
-        validated_edges,
-    )
-    _validate_acyclic(validated_nodes, children, incoming_counts)
     if type(target_node_id) is not int:
         raise ValueError("target node ID must be an integer")
-    if target_node_id not in set(validated_nodes):
+    if target_node_id not in graph.forest.children:
         return None
+    if target_node_id in graph.visible_forest.children:
+        return ()
 
-    best_cost: dict[int, int] = {}
-    predecessor: dict[int, int | None] = {}
-    pending: list[tuple[int, int, int]] = []
-    discovery_order = 0
-    for root in validated_nodes:
-        if incoming_counts[root] != 0:
-            continue
-        best_cost[root] = 0
-        predecessor[root] = None
-        heapq.heappush(pending, (0, discovery_order, root))
-        discovery_order += 1
-
-    while pending:
-        cost, _order, node_id = heapq.heappop(pending)
-        if cost != best_cost.get(node_id):
-            continue
-        if node_id == target_node_id:
-            planned: list[int] = []
-            current = node_id
-            while predecessor[current] is not None:
-                current = predecessor[current]
-                if current in collapsed:
-                    planned.append(current)
-            planned.reverse()
-            return tuple(planned)
-
-        node_is_collapsed = node_id in collapsed
-        next_cost = cost + int(node_is_collapsed)
-        for child in children[node_id]:
-            previous_cost = best_cost.get(child)
-            if previous_cost is not None and previous_cost <= next_cost:
-                continue
-            best_cost[child] = next_cost
-            predecessor[child] = node_id
-            heapq.heappush(
-                pending,
-                (next_cost, discovery_order, child),
-            )
-            discovery_order += 1
-
-    return None
+    parents = {
+        child: parent
+        for parent, children in graph.forest.children.items()
+        for child in children
+    }
+    planned = []
+    current = target_node_id
+    while current in parents:
+        current = parents[current]
+        if current in graph.collapsed_node_ids:
+            planned.append(current)
+    return tuple(reversed(planned))

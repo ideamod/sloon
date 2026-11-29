@@ -188,8 +188,8 @@ class ControlAPI(Protocol):
         without modifying state when it is already visible.
 
         Project active graph membership and read collapsed state, then
-        calculate the entire reveal plan through Visible Graph before changing
-        persistence. Expand only IDs in that plan using
+        ask Visible Graph for the collapsed display-tree ancestors before
+        changing persistence. Expand only IDs in that plan using
         ``GraphUIAPI.set_node_collapsed(id,
         False)``. Preserve unrelated collapsed nodes.
 
@@ -236,7 +236,7 @@ class ControlAPI(Protocol):
         calculate Logical Layout from that visible projection.
 
         If no visible graph node is selected, select and return the first
-        visible node in Graph input order.
+        display root.
 
         If there is no node in the requested direction,
         keep and return the current selection.
@@ -264,7 +264,7 @@ class ControlAPI(Protocol):
         Create an edge:
             selected -> new
 
-        Select and return the new node.
+        Reveal, select, and return the new node.
 
         If no existing node is selected, return None
         without changing anything.
@@ -277,7 +277,7 @@ class ControlAPI(Protocol):
         Create an edge:
             new -> selected
 
-        Select and return the new node.
+        Reveal, select, and return the new node.
 
         If no existing node is selected, return None
         without changing anything.
@@ -385,7 +385,7 @@ class ControlAPI(Protocol):
         Persist the new state through ``GraphUIAPI`` and keep selection on the
         toggled node. Return True when newly collapsed and False when newly
         expanded. Return None without changes when there is no selected
-        visible node or the selected node has no outgoing edges in the active graph.
+        visible node or the selected node has no display-tree children.
 
         Do not modify Graph nodes or edges, node properties, selection, node
         dimensions, or collapsed state belonging to any other node.

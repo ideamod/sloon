@@ -129,30 +129,32 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.graph_ui.get_collapsed_node_ids(), set())
         self.assertEqual(self.graph_ui.get_selected_node(), target)
 
-    def test_reveal_propagates_cycle_error_before_changing_state(self) -> None:
-        first = self.nodes.create_node()
-        second = self.nodes.create_node()
-        self.nodes.connect(first, second)
-        self.nodes.connect(second, first)
-        self.graph_ui.set_node_collapsed(first, True)
-        self.graph_ui.select_node(first)
+    def test_reveal_expands_a_display_ancestor_even_when_the_edge_points_to_it(self) -> None:
+        root = self.nodes.create_node(weight="2")
+        child = self.nodes.create_node()
+        self.nodes.connect(child, root)
+        self.graph_ui.select_node(root)
 
-        with self.assertRaises(ValueError):
-            self.control.reveal_node(second)
+        self.assertIs(self.control.toggle_selected_collapse(), True)
+        self.assertEqual(self.control.move(Direction.RIGHT), root)
+        self.assertTrue(self.control.select_node(child))
+        self.assertEqual(self.graph_ui.get_collapsed_node_ids(), set())
+        self.assertEqual(self.control.move(Direction.LEFT), root)
+        self.assertEqual(self.nodes.list_edges(), [(child, root)])
 
-        self.assertEqual(self.graph_ui.get_collapsed_node_ids(), {first})
-        self.assertEqual(self.graph_ui.get_selected_node(), first)
+    def test_creation_reveals_the_selected_input_of_a_collapsed_display_parent(self) -> None:
+        root = self.nodes.create_node()
+        child = self.nodes.create_node()
+        self.nodes.connect(root, child)
+        self.graph_ui.select_node(root)
+        self.assertIs(self.control.toggle_selected_collapse(), True)
 
-    def test_reveal_propagates_self_loop_error_before_changing_state(self) -> None:
-        target = self.nodes.create_node()
-        self.nodes.connect(target, target)
-        self.graph_ui.set_node_collapsed(target, True)
+        new_input = self.control.create_input()
 
-        with self.assertRaises(ValueError):
-            self.control.reveal_node(target)
-
-        self.assertEqual(self.graph_ui.get_collapsed_node_ids(), {target})
-        self.assertIsNone(self.graph_ui.get_selected_node())
+        self.assertEqual(self.graph_ui.get_selected_node(), new_input)
+        self.assertEqual(self.graph_ui.get_collapsed_node_ids(), set())
+        self.assertEqual(self.control.move(Direction.LEFT), root)
+        self.assertEqual(self.nodes.list_edges(), [(root, child), (new_input, root)])
 
     def test_get_selected_info_returns_stored_properties_with_defaults(self) -> None:
         properties = {"type": "cmd", "param": "open report.txt", "title": "Open report"}

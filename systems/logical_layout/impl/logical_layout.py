@@ -1,8 +1,9 @@
 from bisect import bisect_left
-from collections.abc import Mapping as MappingABC
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Mapping
+
+from systems.visible_graph.spec.schema import DisplayForest
 
 from ..spec.api import LogicalLayoutAPI
 from ..spec.schema import ComponentLayout, LogicalLayout
@@ -41,44 +42,6 @@ class _LogicalLayoutResult:
         return self._down[node_id]
 
 
-def _validate_input(
-    nodes: list[int],
-    edges: list[tuple[int, int]],
-    weights: Mapping[int, int] | None,
-) -> dict[int, int]:
-    if not isinstance(nodes, list) or not isinstance(edges, list):
-        raise ValueError("nodes and edges must be lists")
-    if any(type(node_id) is not int for node_id in nodes):
-        raise ValueError("node IDs must be integers")
-    if len(set(nodes)) != len(nodes):
-        raise ValueError("node IDs must be unique")
-
-    known_nodes = set(nodes)
-    for edge in edges:
-        if not isinstance(edge, tuple) or len(edge) != 2:
-            raise ValueError("each edge must be a pair")
-        source, target = edge
-        if type(source) is not int or type(target) is not int:
-            raise ValueError("edge endpoints must be integers")
-        if source not in known_nodes or target not in known_nodes:
-            raise ValueError("edge endpoint does not exist")
-        if source == target:
-            raise ValueError("self-loops are not allowed")
-
-    if weights is None:
-        return {node_id: 0 for node_id in nodes}
-    if not isinstance(weights, MappingABC):
-        raise ValueError("weights must be a mapping")
-    if any(
-        type(node_id) is not int or node_id not in known_nodes
-        for node_id in weights
-    ):
-        raise ValueError("weight node IDs must identify existing nodes")
-    if any(type(weight) is not int for weight in weights.values()):
-        raise ValueError("weights must be integers")
-    return {node_id: weights.get(node_id, 0) for node_id in nodes}
-
-
 def _closest_node(
     target_row: int,
     candidate_nodes: list[int],
@@ -99,178 +62,92 @@ def _closest_node(
     return candidate_nodes[best_index]
 
 
-def calculate_layout(
-    nodes: list[int],
-    edges: list[tuple[int, int]],
-    weights: Mapping[int, int] | None = None,
-) -> LogicalLayoutAPI:
-    node_weights = _validate_input(nodes, edges, weights)
+def calculate_layout(forest: DisplayForest) -> LogicalLayoutAPI:
+    if (
+        not isinstance(forest, DisplayForest)
+        or not isinstance(forest.roots, tuple)
+        or not isinstance(forest.children, Mapping)
+        or any(type(node) is not int for node in forest.children)
+    ):
+        raise ValueError("invalid display forest")
 
-    children: dict[int, list[int]] = {node_id: [] for node_id in nodes}
-    undirected: dict[int, set[int]] = {node_id: set() for node_id in nodes}
-    indegrees = {node_id: 0 for node_id in nodes}
-    for source, target in edges:
-        children[source].append(target)
-        undirected[source].add(target)
-        undirected[target].add(source)
-        indegrees[target] += 1
-    root_nodes = {node_id for node_id in nodes if indegrees[node_id] == 0}
-
-    # Stable Kahn traversal calculates longest-path columns while also
-    # validating that the directed graph is acyclic.
-    ready = [node_id for node_id in nodes if indegrees[node_id] == 0]
-    columns = {node_id: 0 for node_id in nodes}
-    processed = 0
-    ready_index = 0
-    topological_order: list[int] = []
-    while ready_index < len(ready):
-        source = ready[ready_index]
-        ready_index += 1
-        processed += 1
-        topological_order.append(source)
-        for target in children[source]:
-            columns[target] = max(columns[target], columns[source] + 1)
-            indegrees[target] -= 1
-            if indegrees[target] == 0:
-                ready.append(target)
-
-    if processed != len(nodes):
-        raise ValueError("graph must be acyclic")
-
-    # Keep sinks at their longest-path columns, then move every predecessor
-    # right as far as possible without placing it beside or beyond a child.
-    # This removes avoidable long edges such as a late-added root feeding a
-    # node several columns into an otherwise deeper graph.
-    for source in reversed(topological_order):
-        if children[source]:
-            columns[source] = min(columns[target] for target in children[source]) - 1
-
-    # Discovering components in input order establishes the stable fallback
-    # used when their root priorities are equal.
-    component_nodes: list[set[int]] = []
-    visited: set[int] = set()
-    for first_node in nodes:
-        if first_node in visited:
-            continue
-        component: set[int] = set()
-        pending = [first_node]
-        visited.add(first_node)
-        while pending:
-            node_id = pending.pop()
-            component.add(node_id)
-            for neighbor in undirected[node_id]:
-                if neighbor not in visited:
-                    visited.add(neighbor)
-                    pending.append(neighbor)
-        component_nodes.append(component)
-
-    component_nodes.sort(
-        key=lambda component: -max(
-            node_weights[node_id]
-            for node_id in component
-            if node_id in root_nodes
-        )
-    )
-
-    width = max(columns.values(), default=-1) + 1
-    component_indexes = {
-        node_id: component_index
-        for component_index, component in enumerate(component_nodes)
-        for node_id in component
-    }
+    components: list[ComponentLayout] = []
+    component_indexes: dict[int, int] = {}
+    columns: dict[int, int] = {}
     positions: dict[int, int] = {}
-    component_layouts: list[ComponentLayout] = []
-    global_rows: dict[int, int] = {}
+    nodes_by_column: list[list[int]] = []
+    rows_by_column: list[list[int]] = []
     row_offset = 0
 
-    columns_by_component = [
-        [[] for _ in range(width)] for _ in range(len(component_nodes))
-    ]
-    for node_id in nodes:
-        component_index = component_indexes[node_id]
-        columns_by_component[component_index][columns[node_id]].append(node_id)
+    for component_index, root in enumerate(forest.roots):
+        component_columns: list[list[int]] = []
+        component_rows: list[list[int]] = []
+        pending = [(root, 0)]
+        row = 0
+        while pending:
+            node, column = pending.pop()
+            if type(node) is not int or node in columns or node not in forest.children:
+                raise ValueError("display forest must visit each node exactly once")
+            children = forest.children[node]
+            if not isinstance(children, tuple):
+                raise ValueError("display children must be an ordered tuple")
 
-    for column_lists in columns_by_component:
-        for column in column_lists:
-            column.sort(key=lambda node_id: -node_weights[node_id])
+            if column == len(component_columns):
+                component_columns.append([])
+                component_rows.append([])
+            if column == len(nodes_by_column):
+                nodes_by_column.append([])
+                rows_by_column.append([])
+            component_columns[column].append(node)
+            component_rows[column].append(row)
+            nodes_by_column[column].append(node)
+            rows_by_column[column].append(row_offset + row)
+            component_indexes[node] = component_index
+            columns[node] = column
+            positions[node] = row
 
-    for column_lists in columns_by_component:
-        component_height = max((len(column) for column in column_lists), default=0)
-        for column in column_lists:
-            for position, node_id in enumerate(column):
-                positions[node_id] = position
-                global_rows[node_id] = row_offset + position
-        row_offset += component_height
-        component_layouts.append(
-            ComponentLayout(tuple(tuple(column) for column in column_lists))
+            # Stop at a leaf to reserve its row before visiting the next
+            # sibling. The leftmost branch of a subtree shares its first row.
+            if children:
+                pending.extend((child, column + 1) for child in reversed(children))
+            else:
+                row += 1
+
+        component = ComponentLayout(
+            tuple(tuple(column) for column in component_columns),
+            tuple(tuple(rows) for rows in component_rows),
         )
+        components.append(component)
+        row_offset += component.row_count
 
-    layout = LogicalLayout(tuple(component_layouts))
-
-    # Concatenating component columns produces global top-to-bottom order,
-    # including the logical gaps caused by shorter component columns.
-    nodes_by_column: list[list[int]] = [[] for _ in range(width)]
-    for component in layout.components:
-        for column_index, column in enumerate(component.columns):
-            nodes_by_column[column_index].extend(column)
-    rows_by_column = [
-        [global_rows[node_id] for node_id in column] for column in nodes_by_column
-    ]
+    if len(columns) != len(forest.children):
+        raise ValueError("display forest contains unreachable nodes")
 
     up: dict[int, int | None] = {}
     down: dict[int, int | None] = {}
-    for column in nodes_by_column:
-        for index, node_id in enumerate(column):
-            up[node_id] = column[index - 1] if index else None
-            down[node_id] = column[index + 1] if index + 1 < len(column) else None
-
-    nearest_left: list[int | None] = []
-    last_nonempty: int | None = None
-    for column_index, column in enumerate(nodes_by_column):
-        nearest_left.append(last_nonempty)
-        if column:
-            last_nonempty = column_index
-
-    nearest_right: list[int | None] = [None] * width
-    last_nonempty = None
-    for column_index in range(width - 1, -1, -1):
-        nearest_right[column_index] = last_nonempty
-        if nodes_by_column[column_index]:
-            last_nonempty = column_index
-
     left: dict[int, int | None] = {}
     right: dict[int, int | None] = {}
-    for node_id in nodes:
-        column_index = columns[node_id]
-        left_column = nearest_left[column_index]
-        right_column = nearest_right[column_index]
-        left[node_id] = (
-            _closest_node(
-                global_rows[node_id],
-                nodes_by_column[left_column],
-                rows_by_column[left_column],
+    for column_index, column_nodes in enumerate(nodes_by_column):
+        # Every occupied depth has all shallower depths present.
+        for index, (node, row) in enumerate(zip(column_nodes, rows_by_column[column_index])):
+            up[node] = column_nodes[index - 1] if index else None
+            down[node] = column_nodes[index + 1] if index + 1 < len(column_nodes) else None
+            left[node] = (
+                _closest_node(row, nodes_by_column[column_index - 1], rows_by_column[column_index - 1])
+                if column_index else None
             )
-            if left_column is not None
-            else None
-        )
-        right[node_id] = (
-            _closest_node(
-                global_rows[node_id],
-                nodes_by_column[right_column],
-                rows_by_column[right_column],
+            right[node] = (
+                _closest_node(row, nodes_by_column[column_index + 1], rows_by_column[column_index + 1])
+                if column_index + 1 < len(nodes_by_column) else None
             )
-            if right_column is not None
-            else None
-        )
 
-    immutable = MappingProxyType
     return _LogicalLayoutResult(
-        layout=layout,
-        _components=immutable(component_indexes),
-        _columns=immutable(columns),
-        _positions=immutable(positions),
-        _left=immutable(left),
-        _right=immutable(right),
-        _up=immutable(up),
-        _down=immutable(down),
+        layout=LogicalLayout(tuple(components)),
+        _components=MappingProxyType(component_indexes),
+        _columns=MappingProxyType(columns),
+        _positions=MappingProxyType(positions),
+        _left=MappingProxyType(left),
+        _right=MappingProxyType(right),
+        _up=MappingProxyType(up),
+        _down=MappingProxyType(down),
     )

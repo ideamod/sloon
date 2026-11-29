@@ -5,9 +5,9 @@ from .impl.visible_graph import (
     calculate_visible_graph,
     filter_container_graph,
 )
-from .spec.schema import VisibleGraph
+from .spec.schema import DisplayForest, VisibleGraph
 
 __all__ = [
-    "VisibleGraph", "calculate_reveal_plan", "calculate_visible_graph",
+    "DisplayForest", "VisibleGraph", "calculate_reveal_plan", "calculate_visible_graph",
     "filter_container_graph",
 ]

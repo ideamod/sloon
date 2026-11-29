@@ -421,10 +421,13 @@ def open_single_node_viewer(
 
 
 def projected_placement(nodes, graph_ui, resolver):
+    node_ids = nodes.list_nodes()
     visible = calculate_visible_graph(
-        nodes.list_nodes(), nodes.list_edges(), graph_ui.get_collapsed_node_ids(),
+        node_ids, nodes.list_edges(), graph_ui.get_collapsed_node_ids(),
+        nodes.get_many(node_ids, ["type", "container_id", "weight"]),
+        graph_ui.get_active_container_id(),
     )
-    layout = calculate_layout(list(visible.nodes), list(visible.edges))
+    layout = calculate_layout(visible.visible_forest)
     sizes = measure_nodes_sizes(
         list(visible.nodes), nodes, resolver,
         graph_ui.node_width, graph_ui.node_height, graph_ui.show_node_ids,
@@ -1252,8 +1255,8 @@ def test_collapsed_leaf_uses_ordinary_node_rendering() -> None:
 
 def test_collapsed_indicator_with_hidden_ids_uses_main_dimensions_only() -> None:
     viewer, _, _, _, _, geometry = open_projected_viewer(
-        [1234567890123, 2],
-        [(1234567890123, 2)],
+        [1234567890123, 1234567890124],
+        [(1234567890123, 1234567890124)],
         collapsed_node_ids={1234567890123},
         node_width=8,
         show_node_ids=False,
@@ -1767,7 +1770,6 @@ def test_arbitrary_stored_properties_display_at_startup_refresh_and_poll(
             ).color
 
         def check_valid(snapshot):
-            assert snapshot.weights == {root: 0, empty: 0, changing: 10, other: 0}
             assert snapshot.rectangles[changing].y < snapshot.rectangles[empty].y
             check_node(snapshot, changing, "Root", "╌", "status-icon-color-success", "node-color-green")
 
@@ -1789,7 +1791,7 @@ def test_arbitrary_stored_properties_display_at_startup_refresh_and_poll(
                     nodes.set(changing, key, value)
                 await pilot.pause(0.25)
                 snapshot = canvas._snapshot
-                assert snapshot.weights[changing] == 0
+                assert snapshot.rectangles[root].x == 0
                 assert snapshot.rectangles[empty].y < snapshot.rectangles[changing].y
                 check_node(snapshot, changing, "", "─", "status-icon-color-none", "border-color-normal")
                 check_node(snapshot, root, "Updated", "─", "status-icon-color-none", "border-color-normal")
@@ -2011,7 +2013,7 @@ def test_running_viewer_polls_collapse_and_expansion_without_restart() -> None:
             graph_ui.set_node_collapsed(2, False)
             await pilot.pause(0.15)
 
-            assert canvas._snapshot.nodes == (1, 2, 3, 4)
+            assert canvas._snapshot.nodes == (1, 2, 4, 3)
             assert canvas._snapshot.edges == ((1, 2), (1, 3), (2, 4))
             assert "┬──┐" not in _render_snapshot(canvas._snapshot)[0].plain
 
@@ -2163,3 +2165,68 @@ def test_edge_branches_use_directional_t_junctions() -> None:
     rows = rendered_rows(viewer)
 
     assert rows[5][13] == "┤"
+
+
+
+def test_mixed_direction_siblings_render_one_arrow_each() -> None:
+    viewer, _, _, _, _, _ = open_projected_viewer(
+        [1, 2, 3], [(2, 1), (1, 3)], show_node_ids=False,
+    )
+
+    rows = rendered_rows(viewer)
+    assert rows[1][15] == "◀"
+    assert rows[4][15] == "▶"
+    assert rows[1][13] == "┬"
+    assert rows[2][13] == "│"
+    assert rows[4][13] == "╰"
+
+
+def test_omitted_endpoints_override_container_and_selected_borders() -> None:
+    graph = FakeNodes(
+        nodes=[1, 2, 3],
+        edges=[(1, 2), (1, 3), (2, 3)],
+        properties={
+            1: {"type": "container", "color": "green", "title": "A"},
+            3: {"type": "copy", "color": "blue", "title": "C", "status": "success"},
+        },
+    )
+    ui = FakeGraphUI(selected_node=3, show_node_ids=False)
+    resolver = FakeNodeTypeResolver({
+        "container": FakeNodeType(lambda _context: "", "double"),
+        "copy": FakeNodeType(lambda _context: "", "dashed"),
+        "void": FakeNodeType(lambda _context: ""),
+    })
+    layout, geometry = projected_placement(graph, ui, resolver)
+    viewer = open_viewer(graph, ui, resolver, layout, geometry)
+
+    output, width, _ = rendered(viewer)
+    lines = output.plain.splitlines()
+    assert output.plain.count("▶") == 2
+    for node in (1, 3):
+        rect = geometry.get_rect(node)
+        border_cells = [
+            (x, y)
+            for x in range(rect.x, rect.x + rect.width)
+            for y in range(rect.y, rect.y + rect.height)
+            if x in (rect.x, rect.x + rect.width - 1)
+            or y in (rect.y, rect.y + rect.height - 1)
+        ]
+        for x, y in border_cells:
+            assert lines[y][x] == "o"
+            assert style_at(output, width, x, y).color == Style(color="#FF0000").color
+        assert lines[rect.y + 1][rect.x + 1] == ("A" if node == 1 else "C")
+    assert style_at(output, width, geometry.get_rect(3).x, 0).bgcolor == (
+        Style(bgcolor=viewer._theme["selection-color"]).bgcolor
+    )
+    assert lines[0][geometry.get_rect(2).x] == "■"
+
+
+def test_collapse_only_does_not_mark_omissions_and_reverse_children_are_hidden() -> None:
+    viewer, _, _, _, _, _ = open_projected_viewer(
+        [1, 2], [(2, 1)], collapsed_node_ids={1}, show_node_ids=False,
+    )
+
+    rows = rendered_rows(viewer)
+    assert rows[0] == "■───────┬──┐"
+    assert "+" in rows[1]
+    assert "◀" not in rendered_plain(viewer)

@@ -1,5 +1,6 @@
-from collections.abc import Mapping
 from typing import Protocol
+
+from systems.visible_graph.spec.schema import DisplayForest
 
 from .schema import LogicalLayout
 
@@ -25,7 +26,7 @@ class LogicalLayoutAPI(Protocol):
         ...
 
     def get_position(self, node_id: int) -> int:
-        """Return the zero-based position within its component column.
+        """Return the zero-based logical row within the node's component.
 
         Raise KeyError if the node does not exist.
         """
@@ -70,63 +71,31 @@ class LogicalLayoutAPI(Protocol):
         ...
 
 
-def calculate_layout(
-    nodes: list[int],
-    edges: list[tuple[int, int]],
-    weights: Mapping[int, int] | None = None,
-) -> LogicalLayoutAPI:
-    """Calculate a deterministic logical layout.
+def calculate_layout(forest: DisplayForest) -> LogicalLayoutAPI:
+    """Assign logical positions to the supplied visible display forest.
 
-    Input:
-        nodes: Unique node IDs in stable input order.
-        edges: Directed (source_id, target_id) pairs.
-        weights: Optional node-ID-to-integer vertical ordering priorities.
-            Missing entries have weight zero. Unknown node IDs, non-integer
-            values, and bool values are invalid.
+    Preserve the supplied root and child ordering. Place each root in column
+    zero and each child one column to the right of its display parent. Place
+    the first child in the same row as that parent. Place subsequent children
+    immediately below the entire preceding sibling subtree. A leaf reserves
+    one row. A branch reserves all rows occupied by its visible subtrees.
+    Stack trees in root order without unused rows between their extents.
 
-    Rules:
-        - Input must be a directed acyclic graph (DAG).
-        - Reject duplicate nodes, unknown edge endpoints,
-          self-loops, cycles, and malformed input with ValueError.
-        - Each node belongs to exactly one weakly connected component.
-        - Components are ordered by descending weight of their highest-weight
-          root node. Components with equal root priority preserve the order of
-          the earliest occurrence of their nodes in the input.
-        - Components are vertically independent and never interleaved.
-        - Initial columns use longest-path layering, with roots in column 0.
-        - Sinks retain their initial longest-path columns.
-        - Other nodes shift right as far as possible while remaining at least
-          one column left of every child:
-          column(node) = min(column(child)) - 1.
-        - All components share global column indices.
-        - Empty columns within components are preserved.
-        - Within each component column, nodes are ordered by descending weight.
-          Equal weights preserve their existing stable input order.
-        - Weights do not affect component membership, columns, edges, or node
-          inclusion.
-        - Recalculate from scratch on each invocation.
-        - No physical coordinates, rendering, or edge routing.
+    Each node occupies one cell and appears exactly once. Sibling subtrees
+    occupy disjoint row intervals. Parent-to-child connections cross only the
+    adjacent column gap, and branch intervals from different parents in the
+    same column are disjoint. Connections from the same parent can share one
+    vertical segment within that gap.
 
-    Navigation:
-        - Each component has logical height equal to its maximum
-          column length.
-        - Components are stacked in their returned order,
-          without gaps in logical row space.
-        - A node's global logical row is the sum of preceding
-          component heights plus its position within its
-          component column.
-        - Up/down traverse all nodes in the same global column.
-        - Left/right search the nearest nonempty global column
-          in the requested direction, selecting the node with
-          the smallest absolute global-row difference.
-          Ties select the upper node.
-        - Navigation results are precomputed so each directional
-          lookup is O(1).
+    Use the supplied parentage exclusively. This calculation receives no
+    connection directions, weights, or hidden links. Reject a malformed forest,
+    including missing, repeated, or unreachable nodes, with ValueError.
+    Return an immutable snapshot with explicit positions, occupied columns,
+    and component row counts. Recalculate from scratch on each invocation.
 
-    Returns:
-        An immutable layout snapshot with navigation methods.
-
-    Raises:
-        ValueError: Invalid graph input.
+    For navigation, global rows include preceding component row counts.
+    Up and down traverse the same global column across trees. Left and right
+    choose the closest global row in the nearest occupied column on that side,
+    with ties selecting the upper node. Directional lookups are precomputed.
     """
     ...

@@ -24,11 +24,7 @@ from systems.logical_layout.spec.api import LogicalLayoutAPI
 from systems.logical_layout.spec.schema import ComponentLayout, LogicalLayout
 from systems.nodes import Nodes
 from systems.node_types.spec.api import NodeContext, NodeRender, NodeType
-from systems.visible_graph import (
-    VisibleGraph,
-    calculate_visible_graph,
-    filter_container_graph,
-)
+from systems.visible_graph import DisplayForest, VisibleGraph, calculate_visible_graph
 
 
 _THEME_PATH = Path(__file__).resolve().parents[1] / "config" / "theme.yaml"
@@ -87,7 +83,8 @@ class _Snapshot:
     raw_edges: tuple[tuple[int, int], ...]
     nodes: tuple[int, ...]
     edges: tuple[tuple[int, int], ...]
-    collapsed_node_ids: frozenset[int]
+    forest: DisplayForest
+    omitted_node_ids: frozenset[int]
     indicator_nodes: frozenset[int]
     selected_node: int | None
     node_width: int
@@ -97,7 +94,6 @@ class _Snapshot:
     border_styles: Mapping[int, str]
     statuses: Mapping[int, str]
     colors: Mapping[int, str]
-    weights: Mapping[int, int]
     wrapped_titles: Mapping[int, tuple[str, ...]]
     rectangles: Mapping[int, Rect]
     width: int
@@ -110,8 +106,6 @@ class _ReadState:
     raw_nodes: list[int]
     raw_edges: list[tuple[int, int]]
     visible_graph: VisibleGraph
-    collapsed_node_ids: set[int]
-    indicator_nodes: frozenset[int]
     selected_node: int | None
     node_width: int
     node_height: int
@@ -120,7 +114,6 @@ class _ReadState:
     border_styles: dict[int, str]
     statuses: dict[int, str]
     colors: dict[int, str]
-    weights: dict[int, int]
 
 
 def _validate_dimensions(node_width: object, node_height: object) -> tuple[int, int]:
@@ -177,24 +170,16 @@ def _read_properties(nodes: Nodes, node_id: int) -> dict[str, str]:
     return properties
 
 
-def _presentation_weight(value: str) -> int:
-    try:
-        return int(value)
-    except ValueError:
-        return 0
-
-
 def _read_presentations(
     node_ids: list[int],
     nodes: Nodes,
     node_type_resolver: Callable[[str], NodeType],
     workspace_path: Path,
-) -> tuple[dict[int, str], dict[int, str], dict[int, str], dict[int, str], dict[int, int]]:
+) -> tuple[dict[int, str], dict[int, str], dict[int, str], dict[int, str]]:
     titles: dict[int, str] = {}
     border_styles: dict[int, str] = {}
     statuses: dict[int, str] = {}
     colors: dict[int, str] = {}
-    weights: dict[int, int] = {}
     for node_id in node_ids:
         properties = _read_properties(nodes, node_id)
         title = _TITLE_CONTROLS.sub("", properties.get("title", ""))
@@ -224,8 +209,7 @@ def _read_presentations(
         border_styles[node_id] = presentation.border_style
         statuses[node_id] = status if status in _STATUS_STYLES else "none"
         colors[node_id] = properties.get("color", "")
-        weights[node_id] = _presentation_weight(properties.get("weight", "0"))
-    return titles, border_styles, statuses, colors, weights
+    return titles, border_styles, statuses, colors
 
 
 def _project_visible_graph(
@@ -234,21 +218,14 @@ def _project_visible_graph(
     raw_nodes: list[int],
     raw_edges: list[tuple[int, int]],
     collapsed_node_ids: set[int],
-) -> tuple[VisibleGraph, frozenset[int]]:
-    members, edges, _ = filter_container_graph(
+) -> VisibleGraph:
+    return calculate_visible_graph(
         raw_nodes,
         raw_edges,
-        nodes.get_many(raw_nodes, ["type", "container_id"]),
+        collapsed_node_ids,
+        nodes.get_many(raw_nodes, ["type", "container_id", "weight"]),
         graph_ui.get_active_container_id(),
     )
-    visible = calculate_visible_graph(members, edges, collapsed_node_ids)
-    sources_with_outputs = {source for source, _target in edges}
-    indicator_nodes = frozenset(
-        node_id
-        for node_id in visible.nodes
-        if node_id in collapsed_node_ids and node_id in sources_with_outputs
-    )
-    return visible, indicator_nodes
 
 
 def _read_dependency_state(
@@ -261,7 +238,7 @@ def _read_dependency_state(
         raw_nodes = _validate_node_ids(nodes.list_nodes())
         raw_edges = _validate_edges(nodes.list_edges(), raw_nodes)
         collapsed_node_ids = graph_ui.get_collapsed_node_ids()
-        visible, indicator_nodes = _project_visible_graph(
+        visible = _project_visible_graph(
             nodes,
             graph_ui,
             raw_nodes,
@@ -274,7 +251,7 @@ def _read_dependency_state(
             graph_ui.get_node_height(),
         )
         show_node_ids = _validate_show_node_ids(graph_ui.get_show_node_ids())
-        titles, border_styles, statuses, colors, weights = _read_presentations(
+        titles, border_styles, statuses, colors = _read_presentations(
             list(visible.nodes),
             nodes,
             node_type_resolver,
@@ -288,8 +265,6 @@ def _read_dependency_state(
         raw_nodes=raw_nodes,
         raw_edges=raw_edges,
         visible_graph=visible,
-        collapsed_node_ids=set(collapsed_node_ids),
-        indicator_nodes=indicator_nodes,
         selected_node=selected_node,
         node_width=node_width,
         node_height=node_height,
@@ -298,7 +273,6 @@ def _read_dependency_state(
         border_styles=border_styles,
         statuses=statuses,
         colors=colors,
-        weights=weights,
     )
 
 
@@ -465,10 +439,7 @@ def _make_snapshot(
     *,
     raw_nodes: list[int],
     raw_edges: list[tuple[int, int]],
-    nodes: list[int],
-    edges: list[tuple[int, int]],
-    collapsed_node_ids: set[int],
-    indicator_nodes: frozenset[int],
+    visible_graph: VisibleGraph,
     selected_node: int | None,
     node_width: int,
     node_height: int,
@@ -477,10 +448,11 @@ def _make_snapshot(
     border_styles: dict[int, str],
     statuses: dict[int, str],
     colors: dict[int, str],
-    weights: dict[int, int],
     logical_layout: LogicalLayoutAPI,
     geometry: GeometryAPI,
 ) -> _Snapshot:
+    nodes = list(visible_graph.nodes)
+    indicator_nodes = visible_graph.collapsed_branch_ids
     if type(selected_node) is not int and selected_node is not None:
         raise ValueError("selected node must be an integer or None")
     if indicator_nodes and node_width < 6:
@@ -504,9 +476,10 @@ def _make_snapshot(
     return _Snapshot(
         tuple(raw_nodes),
         tuple(raw_edges),
-        tuple(nodes),
-        tuple(edges),
-        frozenset(collapsed_node_ids),
+        visible_graph.nodes,
+        visible_graph.edges,
+        visible_graph.visible_forest,
+        visible_graph.omitted_node_ids,
         indicator_nodes,
         selected_node if selected_node in set(nodes) else None,
         node_width,
@@ -516,7 +489,6 @@ def _make_snapshot(
         dict(border_styles),
         dict(statuses),
         dict(colors),
-        dict(weights),
         wrapped,
         rectangles,
         width,
@@ -586,29 +558,33 @@ def _render_snapshot(snapshot: _Snapshot, theme: Mapping[str, str] | None = None
                 connect((x, y), following)
                 x, y = following
 
-    for source, target in snapshot.edges:
-        source_rect, target_rect = snapshot.rectangles[source], snapshot.rectangles[target]
-        source_x = source_rect.x + source_rect.width - snapshot.node_width
-        target_x = target_rect.x + target_rect.width - snapshot.node_width
-        source_y = source_rect.y + 1 + (snapshot.node_height - 1) // 2
-        target_y = target_rect.y + 1 + (snapshot.node_height - 1) // 2
-        if target_x > source_x:
-            start_x, arrow_x = source_x + snapshot.node_width, target_x - 1
-            if arrow_x < start_x:
-                continue
-            arrows[(arrow_x, target_y)] = "▶"
-            if source_y == target_y:
-                path([(start_x, source_y), (arrow_x - 1, target_y)])
-            else:
-                route_x = min(start_x + 1, arrow_x - 1)
-                path([(start_x, source_y), (route_x, source_y), (route_x, target_y), (arrow_x - 1, target_y)])
-        elif target_x + snapshot.node_width <= source_x:
-            start_x, arrow_x = source_x - 1, target_x + snapshot.node_width
-            if arrow_x > start_x:
-                continue
-            arrows[(arrow_x, target_y)] = "◀"
-            route_x = max(start_x - 1, arrow_x + 1)
-            path([(start_x, source_y), (route_x, source_y), (route_x, target_y), (arrow_x + 1, target_y)])
+    visible_edges = set(snapshot.edges)
+    port_y_offset = 1 + (snapshot.node_height - 1) // 2
+    for parent, children in snapshot.forest.children.items():
+        if not children:
+            continue
+        parent_rect = snapshot.rectangles[parent]
+        start_x = parent_rect.x + parent_rect.width
+        parent_y = parent_rect.y + port_y_offset
+        branches: list[tuple[int, int, str]] = []
+        for child in children:
+            child_rect = snapshot.rectangles[child]
+            arrow_x = child_rect.x - 1
+            if arrow_x >= start_x:
+                arrow = "▶" if (parent, child) in visible_edges else "◀"
+                branches.append((arrow_x, child_rect.y + port_y_offset, arrow))
+        if not branches:
+            continue
+
+        # Branches into adjacent columns share one vertical trunk. Their
+        # arrows stay on the separate child arms so mixed directions are clear.
+        trunk_x = min(start_x + 1, min(arrow_x for arrow_x, _, _ in branches))
+        rows = [parent_y, *(y for _, y, _ in branches)]
+        path([(start_x, parent_y), (trunk_x, parent_y)])
+        path([(trunk_x, min(rows)), (trunk_x, max(rows))])
+        for arrow_x, y, arrow in branches:
+            path([(trunk_x, y), (arrow_x, y)])
+            arrows[(arrow_x, y)] = arrow
 
     for (x, y), mask in masks.items():
         if 0 <= x < width and 0 <= y < height and (x, y) not in occupied:
@@ -644,11 +620,14 @@ def _render_snapshot(snapshot: _Snapshot, theme: Mapping[str, str] | None = None
                 color_key += "-selected"
             border_color = theme.get(color_key, border_color)
         style = Style(color=theme["text-color-selected" if selected else "text-color-normal"], bgcolor=background, bold=selected)
+        omitted = node in snapshot.omitted_node_ids
+        if omitted:
+            border_color = "#FF0000"
         border_style = Style(color=border_color, bgcolor=background, bold=selected)
         (
             horizontal, vertical, top_left, top_right, bottom_left, bottom_right,
             top_junction, bottom_junction,
-        ) = _BORDER_GLYPHS[snapshot.border_styles[node]]
+        ) = ("o",) * 8 if omitted else _BORDER_GLYPHS[snapshot.border_styles[node]]
         if node in snapshot.indicator_nodes:
             title_width = snapshot.node_width - 5
             put(
@@ -689,8 +668,9 @@ def _render_snapshot(snapshot: _Snapshot, theme: Mapping[str, str] | None = None
                 bottom_left + horizontal * (snapshot.node_width - 2) + bottom_right,
                 border_style,
             )
-        indicator_style = Style(color=theme[f"status-icon-color-{snapshot.statuses[node]}"], bgcolor=background, bold=selected)
-        put(main_x, main_y, "■", indicator_style)
+        if not omitted:
+            indicator_style = Style(color=theme[f"status-icon-color-{snapshot.statuses[node]}"], bgcolor=background, bold=selected)
+            put(main_x, main_y, "■", indicator_style)
         if snapshot.show_node_ids:
             node_text = str(node)
             put(rect.x + rect.width - len(node_text), main_y + snapshot.node_height + 2, node_text, style)
@@ -810,119 +790,76 @@ class _Visualization:
     def refresh(self, logical_layout: LogicalLayoutAPI | None = None, geometry: GeometryAPI | None = None) -> None:
         if (logical_layout is None) != (geometry is None):
             raise ValueError("logical_layout and geometry must be supplied together")
-        state = self._read_state()
-        nodes = list(state.visible_graph.nodes)
-        edges = list(state.visible_graph.edges)
-        if logical_layout is None:
-            if (tuple(state.raw_nodes), tuple(state.raw_edges)) != (
-                self._snapshot.raw_nodes,
-                self._snapshot.raw_edges,
-            ):
-                raise ValueError("graph topology changed without updated placement")
-            display_changed = (
-                tuple(nodes) != self._snapshot.nodes
-                or tuple(edges) != self._snapshot.edges
-                or state.indicator_nodes != self._snapshot.indicator_nodes
-                or state.weights != self._snapshot.weights
-            )
-            sizes = _fixed_sizes(
-                nodes,
-                state.node_width,
-                state.node_height,
-                state.show_node_ids,
-            )
-            occupied_width = (
-                next(iter(sizes.values())).width
-                if sizes
-                else state.node_width
-            )
-            if display_changed:
-                logical_layout = calculate_layout(nodes, edges, state.weights)
-                geometry = calculate_geometry(
-                    logical_layout.layout,
-                    sizes,
-                    node_width=occupied_width,
-                )
-            else:
-                logical_layout = self._snapshot.logical_layout
-                old_occupied = (
-                    next(iter(self._snapshot.rectangles.values())).width
-                    if self._snapshot.rectangles
-                    else self._snapshot.node_width
-                )
-                if (
-                    state.node_width != self._snapshot.node_width
-                    or state.node_height != self._snapshot.node_height
-                    or state.show_node_ids != self._snapshot.show_node_ids
-                    or old_occupied != occupied_width
-                ):
-                    geometry = calculate_geometry(
-                        logical_layout.layout,
-                        sizes,
-                        node_width=occupied_width,
-                    )
-                else:
-                    geometry = _StaticGeometry(
-                        Geometry(
-                            dict(self._snapshot.rectangles),
-                            self._snapshot.width,
-                            self._snapshot.height,
-                        )
-                    )
-        assert logical_layout is not None and geometry is not None
-        candidate = _make_snapshot(
-            raw_nodes=state.raw_nodes,
-            raw_edges=state.raw_edges,
-            nodes=nodes,
-            edges=edges,
-            collapsed_node_ids=state.collapsed_node_ids,
-            indicator_nodes=state.indicator_nodes,
-            selected_node=state.selected_node,
-            node_width=state.node_width,
-            node_height=state.node_height,
-            show_node_ids=state.show_node_ids,
-            titles=state.titles,
-            border_styles=state.border_styles,
-            statuses=state.statuses,
-            colors=state.colors,
-            weights=state.weights,
-            logical_layout=logical_layout,
-            geometry=geometry,
-        )
-        self._snapshot = candidate
+        self._refresh(self._read_state(), logical_layout, geometry)
 
-    def _poll_snapshot(self) -> _Snapshot:
-        try:
-            state = self._read_state()
-            if (tuple(state.raw_nodes), tuple(state.raw_edges)) != (
-                self._snapshot.raw_nodes,
-                self._snapshot.raw_edges,
+    def _refresh(
+        self,
+        state: _ReadState,
+        logical_layout: LogicalLayoutAPI | None = None,
+        geometry: GeometryAPI | None = None,
+        *,
+        allow_topology_change: bool = False,
+    ) -> None:
+        previous = self._snapshot
+        topology_changed = (
+            tuple(state.raw_nodes) != previous.raw_nodes
+            or tuple(state.raw_edges) != previous.raw_edges
+        )
+        if logical_layout is None:
+            if topology_changed and not allow_topology_change:
+                raise ValueError("graph topology changed without updated placement")
+            forest = state.visible_graph.visible_forest
+            placement_changed = topology_changed or forest != previous.forest
+            logical_layout = calculate_layout(forest) if placement_changed else previous.logical_layout
+            if placement_changed or (
+                state.node_width != previous.node_width
+                or state.node_height != previous.node_height
+                or state.show_node_ids != previous.show_node_ids
             ):
-                nodes = list(state.visible_graph.nodes)
-                edges = list(state.visible_graph.edges)
-                layout = calculate_layout(nodes, edges, state.weights)
                 sizes = _fixed_sizes(
-                    nodes,
+                    list(state.visible_graph.nodes),
                     state.node_width,
                     state.node_height,
                     state.show_node_ids,
                 )
-                occupied_width = (
-                    next(iter(sizes.values())).width
-                    if sizes
-                    else state.node_width
-                )
-                geometry = calculate_geometry(
-                    layout.layout,
-                    sizes,
-                    node_width=occupied_width,
-                )
-                self.refresh(layout, geometry)
+                occupied_width = next(iter(sizes.values())).width if sizes else state.node_width
+                geometry = calculate_geometry(logical_layout.layout, sizes, node_width=occupied_width)
             else:
-                self.refresh()
+                geometry = _StaticGeometry(
+                    Geometry(dict(previous.rectangles), previous.width, previous.height)
+                )
+
+        assert geometry is not None
+        self._snapshot = _snapshot_from_state(state, logical_layout, geometry)
+
+    def _poll_snapshot(self) -> _Snapshot:
+        try:
+            self._refresh(self._read_state(), allow_topology_change=True)
         except Exception:
             pass
         return self._snapshot
+
+
+def _snapshot_from_state(
+    state: _ReadState,
+    logical_layout: LogicalLayoutAPI,
+    geometry: GeometryAPI,
+) -> _Snapshot:
+    return _make_snapshot(
+        raw_nodes=state.raw_nodes,
+        raw_edges=state.raw_edges,
+        visible_graph=state.visible_graph,
+        selected_node=state.selected_node,
+        node_width=state.node_width,
+        node_height=state.node_height,
+        show_node_ids=state.show_node_ids,
+        titles=state.titles,
+        border_styles=state.border_styles,
+        statuses=state.statuses,
+        colors=state.colors,
+        logical_layout=logical_layout,
+        geometry=geometry,
+    )
 
 
 def open_visualization(
@@ -943,27 +880,7 @@ def open_visualization(
             node_type_resolver,
             workspace_path,
         )
-        nodes = list(state.visible_graph.nodes)
-        edges = list(state.visible_graph.edges)
-        snapshot = _make_snapshot(
-            raw_nodes=state.raw_nodes,
-            raw_edges=state.raw_edges,
-            nodes=nodes,
-            edges=edges,
-            collapsed_node_ids=state.collapsed_node_ids,
-            indicator_nodes=state.indicator_nodes,
-            selected_node=state.selected_node,
-            node_width=state.node_width,
-            node_height=state.node_height,
-            show_node_ids=state.show_node_ids,
-            titles=state.titles,
-            border_styles=state.border_styles,
-            statuses=state.statuses,
-            colors=state.colors,
-            weights=state.weights,
-            logical_layout=logical_layout,
-            geometry=geometry,
-        )
+        snapshot = _snapshot_from_state(state, logical_layout, geometry)
     except ValueError:
         raise
     except Exception as error:

@@ -38,12 +38,12 @@ def test_weight_change_recalculates_vertical_placement(start_viewer, tmp_path):
     with closing(open_database(tmp_path / "weights.db")) as connection:
         nodes = Nodes(connection)
         graph_ui = open_graph_ui(connection)
+        root = nodes.create_node(title="Root")
         upper = nodes.create_node(title="Upper", weight="1")
         middle = nodes.create_node(title="Middle")
         lower = nodes.create_node(title="Lower", weight="-1")
-        target = nodes.create_node()
-        for source in (upper, middle, lower):
-            nodes.connect(source, target)
+        for child in (upper, middle, lower):
+            nodes.connect(root, child)
         edges = nodes.list_edges()
         app = start_viewer(nodes, graph_ui)
 
@@ -193,3 +193,33 @@ def test_startup_and_polling_display_the_active_container(start_viewer, tmp_path
                 assert graph_ui.get_selected_node() == container
 
         asyncio.run(exercise())
+
+
+def test_polling_recomputes_omission_marks_without_changing_stored_graph(start_viewer, tmp_path):
+    with closing(open_database(tmp_path / "omissions.db")) as connection:
+        nodes = Nodes(connection)
+        ui = open_graph_ui(connection)
+        ui.set_show_node_ids(False)
+        root, child, leaf = [nodes.create_node() for _ in range(3)]
+        for edge in ((root, child), (child, leaf), (root, leaf)):
+            nodes.connect(*edge)
+        stored_edges = nodes.list_edges()
+        app = start_viewer(nodes, ui)
+
+        async def exercise():
+            async with app.run_test() as pilot:
+                canvas = app.query_one(_GraphCanvas)
+                assert canvas.render().plain.count("oooooooooooo") == 4
+                assert nodes.list_edges() == stored_edges
+
+                nodes.disconnect(root, leaf)
+                await pilot.pause(0.25)
+                assert "oooooooooooo" not in canvas.render().plain
+                assert canvas.render().plain.count("▶") == 2
+
+        asyncio.run(exercise())
+        assert nodes.list_edges() == [(root, child), (child, leaf)]
+        assert nodes.get_many([root, child, leaf], ["weight", "color"]) == {
+            root: {}, child: {}, leaf: {},
+        }
+        assert [nodes.get_all(node) for node in (root, child, leaf)] == [{}, {}, {}]

@@ -3,9 +3,8 @@
 Visualization is a read-only presentation system. It projects complete Graph
 and Graph UI collapse state through Visible Graph, then renders property set
 state with Textual using placement calculated by Logical Layout and Geometry.
-It does not own visibility rules, route edges, handle navigation, edit graph or
-property set state, persist selection, execute node commands, or own a database
-connection.
+Visible Graph owns visibility and connection selection. Visualization draws
+the retained connections and reads application state without editing it.
 """
 
 from pathlib import Path
@@ -79,8 +78,9 @@ class VisualizationAPI(Protocol):
           by omitting controls uses ``NodeRender.title``, with the same text
           handling. If that result is empty, the interior is blank.
         - ``weight``: Text accepted by Python's ``int()``, including its
-          configured conversion limit, is supplied to Logical Layout for
-          vertical ordering. Absent or unconvertible text uses zero.
+          configured conversion limit, is used by Visible Graph for neighbor
+          ordering and, for roots, component ordering. Absent or unconvertible
+          text uses zero.
         - ``color``: Exact lowercase ``green``, ``red``, ``blue``,
           ``white``, ``gray``, ``orange``, and ``yellow`` select themed
           border colors. An absent or unsupported value, or a missing
@@ -120,9 +120,7 @@ class VisualizationAPI(Protocol):
         every border style, preserving node and envelope dimensions.
         Assignment notes, tags, and weights are not displayed inside node
         rectangles. Notes and tags do not affect wrapping, node dimensions,
-        geometry, layout, border style, or execution behavior. Weight is passed
-        to Logical Layout and affects only vertical ordering and resulting
-        geometry.
+        geometry, layout, border style, or execution behavior.
         The supported styles and exact terminal translations are::
 
             solid:  horizontal ``─`` and vertical ``│``
@@ -138,6 +136,12 @@ class VisualizationAPI(Protocol):
         raises ``ValueError`` during opening or explicit refresh. Polling
         retains the last valid snapshot. Any node type can choose any style.
 
+        A visible endpoint marked by Visible Graph for an omitted connection
+        has a red lowercase ``o`` at every border cell, including corners
+        and separator junctions. This takes precedence over the usual border
+        color, border style, and corner status square. Selection background,
+        text, and occupied size follow the usual rules.
+
         The visible main rectangle is exactly ``node_width`` terminal cells
         wide and ``node_height + 2`` rows high: one top border, exactly
         ``node_height`` interior text rows, and one bottom border. All nodes in
@@ -145,7 +149,7 @@ class VisualizationAPI(Protocol):
         whether their title is empty, short, or truncated.
 
         A visible collapsed node displays an internal indicator only when it
-        has at least one outgoing edge in the active graph. The indicator
+        has at least one display-tree child. The indicator
         occupies the rightmost three columns of the existing main rectangle.
         A style-matched vertical separator precedes two indicator-content
         cells, containing ``+`` centered as ``"+ "``. The top separator is
@@ -227,10 +231,12 @@ class VisualizationAPI(Protocol):
         ``node_width`` cells wide and ``node_height + 2`` rows high. It is the
         visible main rectangle itself, and ID length has no effect on geometry.
 
-        Directed graph edges are rendered with terminal lines, rounded
-        corners, directional junctions, and arrowheads. Edges attach to the
-        visible main rectangles, never to the external-ID row or unused cells
-        of an envelope. The complete occupied envelope takes visual precedence:
+        Render only the retained visible connections supplied by Visible
+        Graph. Use a shared line in the column gap for siblings with overlapping
+        connection ranges. Place a directional arrow on each child's branch,
+        pointing left or right according to the original stored direction.
+        Edges run at the height of the main rectangles and stop at occupied
+        envelope boundaries. The complete occupied envelope takes visual precedence:
         edge cells that would overlap it are clipped or omitted, so an edge can
         never obscure a main rectangle or ID. Edge routing beyond this
         best-effort rendering is not part of the contract.
@@ -240,10 +246,12 @@ class VisualizationAPI(Protocol):
         usable empty viewer.
 
         On every accepted snapshot, Visualization reads complete nodes and
-        edges from Nodes, along with type and membership properties, and
+        edges from Nodes, along with type, membership, and weight properties, and
         reads collapsed IDs and the active container ID from Graph UI. It
         passes these inputs to Visible Graph. The returned graph supplies
-        the nodes and edges for Logical Layout, Geometry, and rendering.
+        the ordered visible forest for Logical Layout and the visible edges
+        and omission marks for rendering. Geometry converts the layout to
+        physical rectangles.
         Visualization reads titles for the returned nodes. Visibility
         traversal and filtering remain exclusively
         owned by Visible Graph. Collapse does not change occupied node sizes;
@@ -258,10 +266,8 @@ class VisualizationAPI(Protocol):
         before its complete envelope is scrolled into view. Graph topology changes trigger fresh
         logical layout, size, and geometry calculations before being redrawn;
         a topology change can also change the widest ID and shared occupied
-        width. A collapse change that affects visible topology or indicator
-        appearance triggers fresh Visible Graph, Logical Layout, size, and
-        Geometry calculation. Hidden nested-state changes with no display
-        effect do not recalculate placement. A node-width, node-height, or
+        width. Updates that change the visible forest recalculate placement.
+        Hidden nested-state changes with no display effect reuse placement. A node-width, node-height, or
         ID-visibility change triggers fresh wrapping, sizes, and geometry.
         Assignment changes trigger fresh type resolution, presentation,
         status-indicator and border rendering, and title wrapping;
@@ -302,13 +308,11 @@ class VisualizationAPI(Protocol):
         topology has changed, ``ValueError`` is raised rather than silently
         displaying it with stale logical placement. Otherwise the viewer
         recalculates placement as needed when the active graph, collapse state,
-        or node weights change. It redraws current selection, border style, status indicator,
-        collapsed-node indicator, and title text. It retains
-        geometry when visible topology, indicator nodes, current node width,
-        node height, shared occupied width, and ID visibility are unchanged. If
-        any of those has changed, it recalculates geometry from the retained logical layout
-        before redrawing. Title changes alone never change the fixed
-        occupied size.
+        or node weights change the visible forest. It redraws omission marks,
+        selection, border style, status indicator, collapsed-node indicator,
+        and title text. Geometry is recalculated when the forest, node width,
+        node height, or ID visibility changes. Title changes alone leave the
+        fixed occupied size unchanged.
 
         When both ``logical_layout`` and ``geometry`` are supplied, the viewer
         accepts them as updated placement for the graph state read by this
@@ -413,7 +417,7 @@ def open_visualization(
     The caller supplies the absolute path of the workspace backing Nodes.
     The viewer passes it to every render context, including during refresh.
 
-    Opening reads complete graph nodes and edges, membership and type
+    Opening reads complete graph nodes and edges, membership, type, and weight
     properties, and current Graph UI state including the active container ID.
     It calculates Visible Graph, resolves visible node types, and calls
     ``NodeType.render()``. It then accepts the supplied layout and geometry as
@@ -440,15 +444,9 @@ def open_visualization(
     derives the right-aligned main rectangle, wrapped text, and plain ID from
     each accepted occupied envelope. Geometry remains unaware of all three.
 
-    Initial Visible Graph, Logical Layout, and Geometry calculation deliberately
-    occurs outside this API. If
-    ``logical_layout.calculate_layout`` rejects a cyclic, self-looping, or
-    otherwise invalid graph, the caller must not open the viewer with invented
-    placement. If recalculation fails for an already open viewer, the caller
-    must not call :meth:`VisualizationAPI.refresh`; the viewer retains its last
-    successful snapshot and can remain open or be exited by the application.
-    Visualization neither catches that upstream ``ValueError`` nor calculates
-    a fallback layout.
+    The caller supplies the initial Logical Layout and Geometry. If later
+    dependency reads or placement calculations fail, polling retains the
+    last successful snapshot.
 
     This factory only constructs the public viewer. Application startup,
     dependency construction, error reporting, and the intended ``make show``
