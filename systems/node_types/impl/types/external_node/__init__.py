@@ -38,6 +38,9 @@ class _ExternalNodeType:
             override_title=True,
         )
 
+    def get_agent_input(self, context: NodeContext) -> str:
+        return ""
+
     def execute(self, context: NodeContext) -> None:
         return None
 

@@ -67,6 +67,10 @@ def _discover_node_types() -> dict[str, NodeType]:
             raise TypeError(
                 f"node type {identifier!r} does not implement execute(context)"
             )
+        if not callable(getattr(implementation, "get_agent_input", None)):
+            raise TypeError(
+                f"node type {identifier!r} does not implement get_agent_input(context)"
+            )
         if identifier in discovered:
             raise ValueError(f"duplicate node type identifier: {identifier!r}")
         discovered[identifier] = implementation

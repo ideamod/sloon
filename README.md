@@ -134,6 +134,9 @@ class ExampleType:
         note = context.nodes.get(context.node_id, "param", "")
         context.nodes.set(context.node_id, "note", note)
 
+    def get_agent_input(self, context: NodeContext) -> str:
+        return context.nodes.get(context.node_id, "note", "")
+
 
 node_type = ExampleType()
 ```
@@ -142,7 +145,10 @@ The context carries `node_id`, `workspace_path`, and `nodes`. Read the
 properties each method needs through Nodes and choose defaults and fallbacks
 in the Node Type. To distinguish a missing key from a stored empty string,
 check for the key in `context.nodes.get_all(context.node_id)`. Keep
-`render()` read-only. `execute()` may explicitly update Nodes.
+`render()` and `get_agent_input()` read-only. `execute()` may explicitly update Nodes.
+Each type decides what text it provides to agents. Existing packages must
+add `get_agent_input()` to pass discovery. Return an empty string when the
+type has no agent input to provide.
 
 ## Project status
 

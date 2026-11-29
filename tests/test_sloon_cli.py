@@ -623,6 +623,9 @@ def test_interactive_apps_render_and_execute_external_node_in_selected_workspace
             def execute(self, context):
                 context.nodes.set(context.node_id, "seen_workspace", str(context.workspace_path))
 
+            def get_agent_input(self, context):
+                return ""
+
         node_type = ContextProbe()
     """), encoding="utf-8")
 

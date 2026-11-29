@@ -93,6 +93,15 @@ class NodeType(Protocol):
         """
         ...
 
+    def get_agent_input(self, context: NodeContext) -> str:
+        """Return the text this node type supplies to AI agents.
+
+        Each type chooses its own content. An empty string is valid. Read
+        node data through ``context.nodes``. This operation is read-only and
+        must never execute a node or modify graph data.
+        """
+        ...
+
 
 class NodePresentationError(ValueError):
     """Raised when a node cannot be presented correctly."""
@@ -119,6 +128,8 @@ def resolve_node_type(type_name: str) -> NodeType:
         The object implements the NodeType protocol and its `type` attribute
         determines its identifier independently of the package name. Packages
         can contain supporting modules and resources and use relative imports.
+        Built-in and user packages must provide callable ``render``,
+        ``execute``, and ``get_agent_input`` methods.
 
         User packages require no registration, repository changes, or
         reinstallation. Changes take effect on the next application launch.
@@ -134,7 +145,7 @@ def resolve_node_type(type_name: str) -> NodeType:
         invalid implementations are configuration errors.
 
     Side effects:
-        Resolution must not call render() or execute().
+        Resolution must not call render(), execute(), or get_agent_input().
         Resolution must not modify Nodes.
 
     Caching:
@@ -169,6 +180,14 @@ produces ``tilde``. Any other count produces ``tilde_error``.
 Resolve on each render. Rendering never writes graph data or caches a
 resolved ID. Execution has no effect.
 
+Built-in Agent Input
+--------------------
+Void and Text return the stored ``note``. File and Link return ``param`` and
+``note`` in that order, separated by one newline when both are non-empty.
+Missing properties count as empty strings. Return property text as stored,
+with no titles, IDs, labels, or other metadata. All other built-in types return
+the empty string. Copy and External Node do not resolve or delegate agent input.
+
 Testing Contract
 ----------------
 The Node Types contract test suite must:
@@ -176,7 +195,8 @@ The Node Types contract test suite must:
 - Test shared infrastructure: resolver, discovery, protocol,
   context, fallback, and error handling.
 - Test the behavior of void, text, copy, container, and external_node.
-- Not require dedicated behavioral tests for file, link,
-  agent, or any future custom types.
+- Test agent input from every built-in and from a discovered user package.
+- Not require other dedicated behavioral tests for file, link, agent, or
+  future custom types.
 - Allow custom types to maintain independent test suites.
 """

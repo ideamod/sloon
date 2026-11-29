@@ -37,6 +37,9 @@ class _CopyNodeType:
 
         return NodeRender(title=title, border_style="dashed")
 
+    def get_agent_input(self, context: NodeContext) -> str:
+        return ""
+
     def execute(self, context: NodeContext) -> None:
         return None
 

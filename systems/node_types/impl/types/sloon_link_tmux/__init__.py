@@ -39,6 +39,9 @@ class SloonLinkTmux:
         return NodeRender(title=context.nodes.get(context.node_id, "title", ""),
                           border_style="dashed")
 
+    def get_agent_input(self, context: NodeContext) -> str:
+        return ""
+
     def execute(self, context: NodeContext) -> None:
         if not os.environ.get("TMUX"):
             raise RuntimeError("sloon-link-tmux requires a tmux client")

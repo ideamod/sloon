@@ -9,6 +9,9 @@ class _AgentNodeType:
     def render(self, context: NodeContext) -> NodeRender:
         return NodeRender(title=context.nodes.get(context.node_id, "title", ""), border_style="solid")
 
+    def get_agent_input(self, context: NodeContext) -> str:
+        return ""
+
     def execute(self, context: NodeContext) -> None:
         raise NotImplementedError
 

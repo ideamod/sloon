@@ -9,6 +9,9 @@ class _ContainerNodeType:
     def render(self, context: NodeContext) -> NodeRender:
         return NodeRender(title="Container", border_style="double")
 
+    def get_agent_input(self, context: NodeContext) -> str:
+        return ""
+
     def execute(self, context: NodeContext) -> None:
         return None
 

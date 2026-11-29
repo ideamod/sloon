@@ -9,6 +9,9 @@ class _VoidNodeType:
     def render(self, context: NodeContext) -> NodeRender:
         return NodeRender(title="", border_style="solid")
 
+    def get_agent_input(self, context: NodeContext) -> str:
+        return context.nodes.get(context.node_id, "note", "")
+
     def execute(self, context: NodeContext) -> None:
         return None
 

@@ -22,6 +22,9 @@ class CmdTerminal:
             border_style="solid",
         )
 
+    def get_agent_input(self, context: NodeContext) -> str:
+        return ""
+
     def execute(self, context: NodeContext) -> None:
         command = context.nodes.get(context.node_id, "param", "")
 

@@ -79,6 +79,8 @@ def test_resolution_does_not_invoke_behavior(user_type_packages) -> None:
                 raise AssertionError("render invoked during resolution")
             def execute(self, context):
                 raise AssertionError("execute invoked during resolution")
+            def get_agent_input(self, context):
+                raise AssertionError("get_agent_input invoked during resolution")
         node_type = Probe()
         """,
     )
@@ -113,15 +115,21 @@ CUSTOM_TYPE = """
             raise NotImplementedError
         def execute(self, context):
             raise NotImplementedError
+        def get_agent_input(self, context):
+            return context.nodes.get(context.node_id, "note", "").upper()
     node_type = Custom()
 """
 
 
-def test_user_package_and_builtin_resolve_through_same_api(user_type_packages) -> None:
+def test_user_package_and_builtin_resolve_through_same_api(user_type_packages, context) -> None:
     package = user_type_packages("text", "from .behavior import node_type")
     (package / "behavior.py").write_text(textwrap.dedent(CUSTOM_TYPE), encoding="utf-8")
 
-    assert resolve_node_type("Custom").type == "Custom"
+    custom = resolve_node_type("Custom")
+    assert custom.type == "Custom"
+    context.nodes.set(context.node_id, "note", "Custom input")
+    assert custom.get_agent_input(context) == "CUSTOM INPUT"
+    assert context.nodes.get(context.node_id, "note") == "Custom input"
     assert resolve_node_type("text").type == "text"
     assert resolve_node_type("custom") is resolve_node_type("void")
     assert resolve_node_type("unknown") is resolve_node_type("void")
@@ -155,6 +163,7 @@ def test_duplicate_user_identifiers_are_rejected(
         "",
         "node_type = object()",
         CUSTOM_TYPE.replace("def execute", "def other"),
+        CUSTOM_TYPE.replace("def get_agent_input", "def other"),
         CUSTOM_TYPE.replace('"Custom"', "42"),
     ],
 )
@@ -163,6 +172,40 @@ def test_invalid_user_implementation_is_rejected(user_type_packages, source: str
 
     with pytest.raises(TypeError):
         resolve_node_type("unknown")
+
+
+@pytest.mark.parametrize("identifier", ["void", "text", "file", "link"])
+@pytest.mark.parametrize(
+    ("properties", "combined", "note"),
+    [
+        ({"param": " path ", "note": " Line 1\nLine 2 "}, " path \n Line 1\nLine 2 ", " Line 1\nLine 2 "),
+        ({"param": "only param"}, "only param", ""),
+        ({"note": "only note"}, "only note", "only note"),
+        ({"param": "", "note": ""}, "", ""),
+        ({}, "", ""),
+    ],
+)
+def test_builtin_agent_input_returns_only_requested_properties(context, identifier, properties, combined, note):
+    nodes = context.nodes
+    stored = {"type": identifier, "title": "Ignored title", "tags": "ignored", **properties}
+    for key, value in stored.items():
+        nodes.set(context.node_id, key, value)
+
+    expected = combined if identifier in ("file", "link") else note
+    assert resolve_node_type(identifier).get_agent_input(context) == expected
+    assert nodes.get_all(context.node_id) == stored
+    assert nodes.list_nodes() == [context.node_id]
+    assert nodes.list_edges() == []
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    ["agent", "cmd", "cmd-terminal", "container", "copy", "external_node", "sloon-link-tmux"],
+)
+def test_other_builtins_provide_no_agent_input_or_read_node_data(tmp_path, identifier):
+    nodes = Mock(spec=Nodes)
+    assert resolve_node_type(identifier).get_agent_input(NodeContext(1, tmp_path, nodes)) == ""
+    assert nodes.mock_calls == []
 
 
 @pytest.mark.parametrize("type_name", ["void", "future-type"])

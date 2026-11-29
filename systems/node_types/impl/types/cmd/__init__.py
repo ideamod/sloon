@@ -12,6 +12,9 @@ class Cmd:
             border_style="solid",
         )
 
+    def get_agent_input(self, context: NodeContext) -> str:
+        return ""
+
     def execute(self, context: NodeContext) -> None:
         context.nodes.set(context.node_id, "status", "progress")
 
