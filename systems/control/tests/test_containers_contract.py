@@ -77,7 +77,7 @@ def test_search_navigation_crosses_containers_and_returns_to_root(graph):
     outer = nodes.create_node(type="container")
     inner = nodes.create_node(type="container", container_id=str(outer))
     other = nodes.create_node(type="container")
-    blocker = nodes.create_node(container_id=str(inner))
+    blocker = nodes.create_node(container_id=str(inner), h_weight="1")
     nested_result = nodes.create_node(container_id=str(inner), title="Match nested")
     other_result = nodes.create_node(container_id=str(other), title="Match other")
     root_result = nodes.create_node(title="Match root")

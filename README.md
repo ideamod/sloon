@@ -51,6 +51,18 @@ Open the control interface:
 ./sloon --workspace example.sloon control
 ```
 
+In Control, use `:h_weight` to edit the selected node's horizontal weight.
+Higher values take priority when choosing a Mind Map root. Ties favor nodes
+with no incoming connections in their component, then the smallest node ID.
+Enter `0` to clear the property. Use `:weight` for vertical ordering of
+components and branches.
+
+| Control shortcut | Action |
+| --- | --- |
+| Left Arrow / Right Arrow | Increase / decrease `h_weight` by 1 |
+| Up Arrow / Down Arrow | Increase / decrease `weight` by 1 |
+| `h` / `j` / `k` / `l` | Move selection left / down / up / right |
+
 ## CLI and agent integration
 
 To see available command-line options:

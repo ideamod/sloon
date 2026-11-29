@@ -223,7 +223,7 @@ def _project_mind_map(
         raw_nodes,
         raw_edges,
         collapsed_node_ids,
-        nodes.get_many(raw_nodes, ["type", "container_id", "weight"]),
+        nodes.get_many(raw_nodes, ["type", "container_id", "weight", "h_weight"]),
         graph_ui.get_active_container_id(),
     )
 

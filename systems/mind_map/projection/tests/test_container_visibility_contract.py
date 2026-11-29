@@ -4,7 +4,7 @@ from systems.mind_map.projection import filter_container_graph
 
 def test_visibility_filters_membership_before_collapse_and_reveal():
     nodes = [1, 2, 3, 4, 5, 6, 7, 8, 9]
-    edges = [(1, 3), (2, 3), (3, 4), (3, 5), (4, 2), (6, 7), (8, 4)]
+    edges = [(1, 3), (2, 3), (4, 3), (3, 5), (4, 2), (6, 7), (8, 4)]
     properties = {
         1: {"type": "container"},
         2: {"type": "container", "container_id": ""},
@@ -17,18 +17,18 @@ def test_visibility_filters_membership_before_collapse_and_reveal():
     }
 
     def project(active):
-        return calculate_mind_map_projection(nodes, edges, {3, 6}, properties, active)
+        return calculate_mind_map_projection(nodes, edges, {4, 6}, properties, active)
 
     assert project("").nodes == (1, 2, 9)
-    assert project("1").nodes == (3,)
+    assert project("1").nodes == (4,)
     assert project("2").nodes == (8,)
     assert project("5").nodes == (6,)
     assert project("1").edges == ()
     assert project("1").omitted_node_ids == set()
-    assert calculate_reveal_plan(project("1"), 4) == (3,)
+    assert calculate_reveal_plan(project("1"), 3) == (4,)
     assert calculate_reveal_plan(project("1"), 8) is None
     expanded = calculate_mind_map_projection(nodes, edges, set(), properties, "1")
-    assert expanded.edges == ((3, 4), (3, 5))
+    assert expanded.edges == ((4, 3), (3, 5))
     assert expanded.forest == project("1").forest
 
 

@@ -25,9 +25,17 @@ Terminal interaction contract:
 - In normal mode, Up Arrow increases the selected node's property set weight by
   one and Down Arrow decreases it by one. These operations keep selection on
   the same node and immediately affect subsequent logical-layout calculation.
+- In normal mode, Left Arrow increases the selected node's ``h_weight`` by
+  one and Right Arrow decreases it by one. Use zero when the stored value
+  is missing or invalid. Persist each step through ``set_selected_h_weight``
+  so Mind Map Projection can reflect the new root and the node stays selected.
+  In text inputs, these arrows move the cursor.
 - The exact command ``:weight`` opens a single-line input prefilled with the
   selected node's decimal weight. Enter stores a valid signed integer through
   ``set_selected_weight``; invalid input changes nothing. Escape cancels.
+- The exact command ``:h_weight`` opens a single-line input prefilled with the
+  selected node's decimal horizontal weight. Enter submits a signed integer
+  through ``set_selected_h_weight``. Invalid input and Escape leave it unchanged.
 - ``/`` opens live node selection. An all-decimal query retains direct node-ID
   navigation within the active graph. Any other non-blank query searches
   active graph titles by case-insensitive substring, including nodes hidden
@@ -45,8 +53,8 @@ Terminal interaction contract:
   by a prominent title, then type and status. Style property set status as:
   ``none`` gray, ``progress`` blue, ``success`` green, ``warning`` yellow, and
   ``failure`` red.
-- Display the current integer weight with the selected-node metadata. Display
-  param, note, and tags in separate, compact sections. Display all
+- Display the current integer weight and horizontal weight with the selected-node
+  metadata. Display param, note, and tags in separate, compact sections. Display all
   param and tags text.
   Display at most the first three note lines and append an ellipsis when more
   lines exist. This truncation is presentation-only and must not modify note
@@ -127,7 +135,8 @@ class NodeInfo:
     """Effective application properties for an existing node.
 
     Control supplies its UI defaults for missing textual Nodes properties and
-    parses the decimal ``weight`` property to an integer.
+    parses ``weight`` and ``h_weight`` as integers, with zero for missing or
+    invalid values.
     """
 
     node_id: int
@@ -526,6 +535,18 @@ class ControlAPI(Protocol):
         Return False without changes for an invalid value or when no existing
         node is selected. Otherwise persist through Nodes, keep the
         same selection, and return True.
+        """
+        ...
+
+    def set_selected_h_weight(self, h_weight: int) -> bool:
+        """Change the selected node's horizontal weight.
+
+        Accept signed integers, excluding bool. Store nonzero values as decimal
+        text through Nodes. For zero, remove the optional property so its
+        default applies. Preserve the selected node and other properties. If
+        the new projection hides the selection, expand only its collapsed
+        display-tree ancestors.
+        Return False for an invalid value or absent visible selection.
         """
         ...
 

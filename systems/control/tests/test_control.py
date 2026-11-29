@@ -36,7 +36,7 @@ def open_database(path):
 def selected_info(node_id, **properties):
     return NodeInfo(node_id, {
         "type": "void", "title": "", "param": "", "status": "none",
-        "note": "", "tags": "", "weight": 0, **properties,
+        "note": "", "tags": "", "weight": 0, "h_weight": 0, **properties,
     })
 
 
@@ -130,7 +130,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.graph_ui.get_selected_node(), target)
 
     def test_reveal_expands_a_display_ancestor_even_when_the_edge_points_to_it(self) -> None:
-        root = self.nodes.create_node(weight="2")
+        root = self.nodes.create_node(h_weight="2")
         child = self.nodes.create_node()
         self.nodes.connect(child, root)
         self.graph_ui.select_node(root)
@@ -143,7 +143,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.nodes.list_edges(), [(child, root)])
 
     def test_creation_reveals_the_selected_input_of_a_collapsed_display_parent(self) -> None:
-        root = self.nodes.create_node()
+        root = self.nodes.create_node(h_weight="1")
         child = self.nodes.create_node()
         self.nodes.connect(root, child)
         self.graph_ui.select_node(root)
@@ -543,6 +543,7 @@ class ControlTests(unittest.TestCase):
             "tags": ("", "python, development, agent", "  whitespace , repeated, repeated  ",
                      "Unicode 😀, café, 日本語"),
             "weight": (0, 10, -4),
+            "h_weight": (10, -4),
         }
         original = {
             "type": "text", "param": "body", "title": "Title", "status": "progress",
@@ -562,6 +563,7 @@ class ControlTests(unittest.TestCase):
         for field, value in (
             ("type", "future"), ("param", "value"), ("title", "Title"),
             ("status", "warning"), ("note", "Note"), ("tags", "python, agent"), ("weight", -5),
+            ("h_weight", -5),
         ):
             with self.subTest(field=field):
                 node_id = self.nodes.create_node()
@@ -585,6 +587,7 @@ class ControlTests(unittest.TestCase):
             "note": (None, 42, True),
             "tags": (None, 42, True),
             "weight": (True, 1.5, "3", None),
+            "h_weight": (True, 1.5, "3", None),
         }
         for field, values in cases.items():
             setter = getattr(self.control, f"set_selected_{field}")
@@ -1102,6 +1105,35 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
 
         control.set_selected_weight.assert_not_called()
 
+    async def test_h_weight_command_updates_navigation_and_zero_clears_property(self) -> None:
+        with closing(open_database(":memory:")) as connection:
+            nodes = Nodes(connection)
+            graph_ui = open_graph_ui(connection)
+            first = nodes.create_node()
+            second = nodes.create_node(weight="-1", h_weight="invalid")
+            nodes.connect(first, second)
+            graph_ui.select_node(second)
+            control = open_control(nodes, graph_ui, resolve_node_type, workspace_path=WORKSPACE_PATH)
+            app = ControlApp(control)
+
+            async with app.run_test() as pilot:
+                await pilot.press(":", *"h_weight", "enter")
+                field = app.query_one("#node-command", Input)
+                self.assertEqual(field.value, "0")
+                field.value = "+2"
+                await pilot.press("enter")
+                self.assertEqual(nodes.get_all(second), {"weight": "-1", "h_weight": "2"})
+                self.assertEqual(graph_ui.get_selected_node(), second)
+                self.assertEqual(control.move(Direction.RIGHT), first)
+
+                self.assertTrue(control.select_node(second))
+                await pilot.press(":", *"h_weight", "enter")
+                self.assertEqual(field.value, "2")
+                field.value = "0"
+                await pilot.press("enter")
+                self.assertEqual(nodes.get_all(second), {"weight": "-1"})
+                self.assertEqual(control.move(Direction.LEFT), first)
+
     async def test_arrow_keys_change_weight_and_keep_selection(self) -> None:
         control = Mock()
         state = {"weight": 2}
@@ -1119,6 +1151,47 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
             [call(3), call(2)],
         )
         control.select_node.assert_not_called()
+
+    async def test_horizontal_arrows_persist_weights_and_keep_selection_visible(self) -> None:
+        with closing(open_database(":memory:")) as connection:
+            nodes = Nodes(connection)
+            graph_ui = open_graph_ui(connection)
+            first = nodes.create_node()
+            selected = nodes.create_node(title="Selected", weight="-1", h_weight="invalid")
+            branch = nodes.create_node()
+            unrelated = nodes.create_node()
+            nodes.connect(first, selected)
+            nodes.connect(first, branch)
+            graph_ui.select_node(selected)
+            graph_ui.set_node_collapsed(unrelated, True)
+            control = open_control(nodes, graph_ui, resolve_node_type, workspace_path=WORKSPACE_PATH)
+            app = ControlApp(control)
+
+            async with app.run_test() as pilot:
+                await pilot.press("left")
+                self.assertEqual(nodes.get(selected, "h_weight"), "1")
+                self.assertEqual(graph_ui.get_selected_node(), selected)
+                self.assertEqual(control.move(Direction.RIGHT), first)
+                self.assertTrue(control.toggle_selected_collapse())
+                self.assertTrue(control.select_node(selected))
+
+                await pilot.press("right")
+                self.assertNotIn("h_weight", nodes.get_all(selected))
+                self.assertEqual(graph_ui.get_collapsed_node_ids(), {unrelated})
+                self.assertEqual(control.get_selected_info().node_id, selected)
+
+                await pilot.press("right")
+                self.assertEqual(nodes.get(selected, "h_weight"), "-1")
+                self.assertEqual(nodes.get(selected, "weight"), "-1")
+                self.assertEqual(graph_ui.get_selected_node(), selected)
+
+                await pilot.press("t")
+                field = app.query_one("#node-command", Input)
+                await pilot.press("left")
+                self.assertEqual(field.cursor_position, len("Selected") - 1)
+                await pilot.press("right")
+                self.assertEqual(field.cursor_position, len("Selected"))
+                self.assertEqual(nodes.get(selected, "h_weight"), "-1")
 
     async def test_c_starts_connect_entry_with_empty_input(self) -> None:
         control = Mock()
@@ -1262,7 +1335,7 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rules), 3)
         self.assertEqual(
             content_without_rules,
-            "SELECTED NODE  #12\n—\nvoid  ● none  WEIGHT  0\nPARAM\n—\nNOTE\n—\nTAGS\n—",
+            "SELECTED NODE  #12\n—\nvoid  ● none  WEIGHT  0  H_WEIGHT  0\nPARAM\n—\nNOTE\n—\nTAGS\n—",
         )
 
     async def test_section_separators_follow_terminal_width(self) -> None:

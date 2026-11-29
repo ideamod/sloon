@@ -9,11 +9,13 @@ def test_depth_first_neighbors_use_weight_and_id_order():
     nodes = [9, 8, 7, 6, 5, 4, 3, 2, 1]
     edges = [(4, 1), (4, 8), (4, 3), (5, 3), (2, 4), (2, 3), (7, 6)]
     properties = {
+        1: {"h_weight": "20"},
         4: {"weight": "10"},
-        6: {"weight": "8"},
+        6: {"weight": "8", "h_weight": "1"},
         2: {"weight": "1"},
         3: {"weight": "1"},
         5: {"weight": "invalid"},
+        8: {"h_weight": "19"},
         9: {"weight": "-1"},
     }
     graph = calculate_mind_map_projection(nodes, edges, set(), properties)
@@ -35,8 +37,9 @@ def test_root_weights_reorder_components_without_changing_roots():
     nodes = [8, 4, 7, 2, 3, 6, 1]
     edges = [(2, 1), (1, 3), (1, 4), (8, 7)]
     properties = {
-        1: {"weight": "-8"}, 2: {"weight": "9"}, 3: {"weight": "1"},
-        4: {"weight": "invalid"}, 6: {"weight": "20"}, 8: {"weight": "30"},
+        1: {"weight": "-8", "h_weight": "1"}, 2: {"weight": "9"}, 3: {"weight": "1"},
+        4: {"weight": "invalid"}, 6: {"weight": "20"}, 7: {"h_weight": "1"},
+        8: {"weight": "30"},
     }
     before = calculate_mind_map_projection(nodes, edges, set(), properties)
     properties.update({
@@ -44,7 +47,8 @@ def test_root_weights_reorder_components_without_changing_roots():
     })
     reordered_branches = calculate_mind_map_projection(nodes, edges, set(), properties)
     properties.update({
-        1: {"weight": "9"}, 6: {"weight": "-30"}, 7: {"weight": "9"},
+        1: {"weight": "9", "h_weight": "1"}, 6: {"weight": "-30"},
+        7: {"weight": "9", "h_weight": "1"},
     })
     after = calculate_mind_map_projection(nodes, edges, set(), properties)
 
@@ -58,11 +62,28 @@ def test_root_weights_reorder_components_without_changing_roots():
     assert reordered_branches.forest.children[1] == (3, 4, 2)
 
 
+def test_horizontal_weight_precedes_incoming_connections_then_node_id():
+    nodes = [4, 3, 2, 1]
+    edges = [(3, 1), (2, 1), (1, 4)]
+    properties = {1: {"h_weight": "invalid", "weight": "100"}}
+
+    def root():
+        return calculate_mind_map_projection(nodes, edges, set(), properties).forest.roots
+
+    assert root() == (2,)
+    properties[1]["h_weight"] = "+2"
+    assert root() == (1,)
+    properties[1]["h_weight"] = "-1"
+    properties[2] = {"h_weight": "-3", "weight": "1000"}
+    assert root() == (3,)
+
+
 def test_collapse_and_reveal_follow_tree_parentage_across_original_directions():
     nodes = [1, 2, 3, 4, 5]
     edges = [(2, 1), (2, 3), (3, 4), (1, 5)]
-    expanded = calculate_mind_map_projection(nodes, edges, set())
-    collapsed = calculate_mind_map_projection(nodes, edges, {1, 2, 3, 4, 99})
+    properties = {1: {"h_weight": "1"}}
+    expanded = calculate_mind_map_projection(nodes, edges, set(), properties)
+    collapsed = calculate_mind_map_projection(nodes, edges, {1, 2, 3, 4, 99}, properties)
 
     assert expanded.forest == collapsed.forest
     assert collapsed.nodes == (1,)

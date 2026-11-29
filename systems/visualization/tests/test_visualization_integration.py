@@ -34,7 +34,7 @@ def start_viewer(monkeypatch, tmp_path):
     return start
 
 
-def test_weight_change_recalculates_vertical_placement(start_viewer, tmp_path):
+def test_weight_changes_recalculate_vertical_placement_and_root(start_viewer, tmp_path):
     with closing(open_database(tmp_path / "weights.db")) as connection:
         nodes = Nodes(connection)
         graph_ui = open_graph_ui(connection)
@@ -56,6 +56,11 @@ def test_weight_change_recalculates_vertical_placement(start_viewer, tmp_path):
                 await pilot.pause(0.25)
                 after = canvas.render().plain
                 assert after.index("Middle") < after.index("Upper") < after.index("Lower")
+                assert after.splitlines()[1].startswith("│Root")
+
+                nodes.set(middle, "h_weight", "2")
+                await pilot.pause(0.25)
+                assert canvas.render().plain.splitlines()[1].startswith("│Middle")
 
         asyncio.run(exercise())
         assert nodes.list_edges() == edges

@@ -424,7 +424,7 @@ def projected_placement(nodes, graph_ui, resolver):
     node_ids = nodes.list_nodes()
     visible = calculate_mind_map_projection(
         node_ids, nodes.list_edges(), graph_ui.get_collapsed_node_ids(),
-        nodes.get_many(node_ids, ["type", "container_id", "weight"]),
+        nodes.get_many(node_ids, ["type", "container_id", "weight", "h_weight"]),
         graph_ui.get_active_container_id(),
     )
     layout = calculate_mind_map_layout(visible.visible_forest)
@@ -443,6 +443,7 @@ def open_projected_viewer(
     *,
     collapsed_node_ids: set[int] | None = None,
     titles: dict[int, str] | None = None,
+    h_weights: dict[int, str] | None = None,
     selected_node: int | None = None,
     node_width: int = NODE_WIDTH,
     node_height: int = 1,
@@ -467,6 +468,8 @@ def open_projected_viewer(
         node_id: {"type": "text", "title": title}
         for node_id, title in (titles or {}).items()
     }
+    for node_id, value in (h_weights or {}).items():
+        node_properties.setdefault(node_id, {})["h_weight"] = value
     resolver = FakeNodeTypeResolver()
     graph.properties = node_properties
     layout, geometry = projected_placement(graph, graph_ui, resolver)
@@ -2170,7 +2173,7 @@ def test_edge_branches_use_directional_t_junctions() -> None:
 
 def test_mixed_direction_siblings_render_one_arrow_each() -> None:
     viewer, _, _, _, _, _ = open_projected_viewer(
-        [1, 2, 3], [(2, 1), (1, 3)], show_node_ids=False,
+        [1, 2, 3], [(2, 1), (1, 3)], h_weights={1: "1"}, show_node_ids=False,
     )
 
     rows = rendered_rows(viewer)
@@ -2223,7 +2226,7 @@ def test_omitted_endpoints_override_container_and_selected_borders() -> None:
 
 def test_collapse_only_does_not_mark_omissions_and_reverse_children_are_hidden() -> None:
     viewer, _, _, _, _, _ = open_projected_viewer(
-        [1, 2], [(2, 1)], collapsed_node_ids={1}, show_node_ids=False,
+        [1, 2], [(2, 1)], collapsed_node_ids={1}, h_weights={1: "1"}, show_node_ids=False,
     )
 
     rows = rendered_rows(viewer)

@@ -32,6 +32,8 @@ class ControlApp(App[None]):
         Binding("escape", "cancel_select", show=False),
         Binding("up", "search_previous", show=False, priority=True),
         Binding("down", "search_next", show=False, priority=True),
+        Binding("left", "adjust_h_weight(1)", show=False),
+        Binding("right", "adjust_h_weight(-1)", show=False),
         Binding("a", "create_node", "New node"),
         Binding("o", "create_output", "New output"),
         Binding("i", "create_input", "New input"),
@@ -135,6 +137,7 @@ class ControlApp(App[None]):
         tags = str(properties["tags"])
         status = str(properties["status"])
         weight = int(properties["weight"])
+        h_weight = int(properties["h_weight"])
 
         content.append("\n")
         content.append(title or "—", style="bold" if title else "dim")
@@ -153,6 +156,7 @@ class ControlApp(App[None]):
             style=status_colors.get(status, "grey50"),
         )
         content.append(f"  WEIGHT  {weight}", style="dim")
+        content.append(f"  H_WEIGHT  {h_weight}", style="dim")
         if color := properties.get("color"):
             content.append(f"  COLOR  {color}", style="dim")
 
@@ -204,7 +208,7 @@ class ControlApp(App[None]):
         self._open_command(
             "command",
             "type <value> | title [value] | status <value> | note | "
-            "tags | weight | param [value] | color [value] | delete (d) | connect <id> | "
+            "tags | weight | h_weight | param [value] | color [value] | delete (d) | connect <id> | "
             "disconnect [id] | w<cells> | h<rows> | id",
         )
 
@@ -271,14 +275,24 @@ class ControlApp(App[None]):
         )
         self._render_search_results()
 
-    def _change_weight(self, delta: int) -> None:
+    def action_adjust_h_weight(self, delta: int) -> None:
+        if self._input_mode is None:
+            self._change_weight(delta, horizontal=True)
+
+    def _change_weight(self, delta: int, *, horizontal: bool = False) -> None:
         info = self._control.get_selected_info()
         if info is None:
             self._show_status("No existing node is selected")
             return
-        current = int(info.properties["weight"])
-        if self._control.set_selected_weight(current + delta):
-            self._show_status(f"Weight updated: {current + delta}")
+        key = "h_weight" if horizontal else "weight"
+        set_weight = (
+            self._control.set_selected_h_weight if horizontal
+            else self._control.set_selected_weight
+        )
+        label = "Horizontal weight" if horizontal else "Weight"
+        updated = int(info.properties[key]) + delta
+        if set_weight(updated):
+            self._show_status(f"{label} updated: {updated}")
             self.refresh(layout=True)
         else:
             self._show_status("No existing node is selected")
@@ -325,11 +339,21 @@ class ControlApp(App[None]):
                 self._show_status("Tags updated")
             else:
                 self._show_status("No existing node is selected")
-        elif mode == "weight":
-            if re.fullmatch(r"[+-]?\d+", event.value.strip()) is None:
-                self._show_status("Invalid weight")
-            elif self._control.set_selected_weight(int(event.value.strip())):
-                self._show_status("Weight updated")
+        elif mode in ("weight", "h_weight"):
+            set_weight = (
+                self._control.set_selected_weight if mode == "weight"
+                else self._control.set_selected_h_weight
+            )
+            label = "Weight" if mode == "weight" else "Horizontal weight"
+            raw_weight = event.value.strip()
+            try:
+                value = int(raw_weight) if re.fullmatch(r"[+-]?\d+", raw_weight) else None
+            except ValueError:
+                value = None
+            if value is None:
+                self._show_status(f"Invalid {label.lower()}")
+            elif set_weight(value):
+                self._show_status(f"{label} updated")
                 self.refresh(layout=True)
             else:
                 self._show_status("No existing node is selected")
@@ -526,13 +550,13 @@ class ControlApp(App[None]):
             self._open_command("tags", "comma-separated tags", tags)
             return
 
-        if value == "weight":
+        if value in ("weight", "h_weight"):
             info = self._control.get_selected_info()
             if info is None:
                 self._show_status("No existing node is selected")
                 return
-            weight = int(info.properties["weight"])
-            self._open_command("weight", "integer weight", str(weight))
+            label = "weight" if value == "weight" else "horizontal weight"
+            self._open_command(value, f"integer {label}", str(info.properties[value]))
             return
 
         status_match = re.fullmatch(r"status(?: (.*))?", value)

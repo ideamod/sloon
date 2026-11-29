@@ -79,8 +79,7 @@ def _validate_inputs(
     return nodes, validated_edges, collapsed_node_ids
 
 
-def _weight(properties: dict[str, str]) -> int:
-    value = properties.get("weight", "0")
+def _weight(value: str) -> int:
     if not isinstance(value, str):
         return 0
     try:
@@ -102,8 +101,18 @@ def calculate_mind_map_projection(
         nodes, edges, properties, active_container_id,
     )
     node_priority = {
-        node: (-_weight(properties.get(node, {})), node) for node in members
+        node: (-_weight(properties.get(node, {}).get("weight", "0")), node)
+        for node in members
     }
+    incoming = {target for _, target in internal_edges}
+    root_order = sorted(
+        members,
+        key=lambda node: (
+            -_weight(properties.get(node, {}).get("h_weight", "0")),
+            node in incoming,
+            node,
+        ),
+    )
 
     # An undirected neighbor can have two original directed connections.
     neighbors: dict[int, dict[int, tuple[int, int]]] = {node: {} for node in members}
@@ -120,7 +129,7 @@ def calculate_mind_map_projection(
     roots: list[int] = []
     children: dict[int, list[int]] = {}
     parent_edges: dict[int, tuple[int, int]] = {}
-    for root in sorted(members):
+    for root in root_order:
         if root in children:
             continue
         roots.append(root)

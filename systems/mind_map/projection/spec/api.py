@@ -37,14 +37,20 @@ def calculate_mind_map_projection(
 ) -> MindMapProjection:
     """Construct the display forest and its visible projection.
 
-    Filter membership through :func:`filter_container_graph`. Use undirected
-    adjacency to select the smallest node ID in each component as its root.
-    Order components by descending root weight, breaking ties by ascending
-    root ID. Weight changes can reorder components while their roots stay fixed.
+    Filter membership through :func:`filter_container_graph`. Find components
+    using undirected adjacency. Select each component's root by highest
+    ``h_weight``, then prefer a node with no incoming internal connections,
+    then prefer the smallest node ID. An internal self-loop counts as an
+    incoming connection. Missing or invalid textual ``h_weight`` counts as
+    zero. Positive and negative integers are supported.
+
+    Order components by descending ``weight`` of the selected root, breaking
+    ties by ascending root ID. Changing ``weight`` preserves root selection.
 
     Visit each component depth-first. Order neighbors by descending integer
     weight, breaking ties by ascending node ID. A missing or invalid textual
-    weight counts as zero for both neighbor and component ordering.
+    weight counts as zero for both neighbor and component ordering. Use only
+    ``weight`` and node ID to order neighbors.
     The connection used to discover a node becomes its display
     parent connection and retains its stored direction. For reciprocal
     connections to the same neighbor, use the lexicographically first directed

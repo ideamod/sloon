@@ -29,6 +29,7 @@ _PROPERTY_DEFAULTS = {
     "note": "",
     "tags": "",
     "weight": "0",
+    "h_weight": "0",
 }
 
 
@@ -114,7 +115,11 @@ class _Control:
         properties = _effective_properties(self._nodes.get_all(selected))
         return NodeInfo(
             node_id=selected,
-            properties={**properties, "weight": _weight(properties["weight"])},
+            properties={
+                **properties,
+                "weight": _weight(properties["weight"]),
+                "h_weight": _weight(properties["h_weight"]),
+            },
         )
 
     def search_titles(self, query: str) -> tuple[TitleSearchResult, ...]:
@@ -429,6 +434,20 @@ class _Control:
         self._nodes.set(selected, "weight", str(weight))
         return True
 
+    def set_selected_h_weight(self, h_weight: int) -> bool:
+        if type(h_weight) is not int:
+            return False
+        with self._nodes.transaction():
+            selected = self._existing_selection()
+            if selected is None:
+                return False
+            if h_weight:
+                self._nodes.set(selected, "h_weight", str(h_weight))
+            else:
+                self._nodes.delete_property(selected, "h_weight")
+            self.reveal_node(selected)
+        return True
+
     def copy_selected(self, *, include_outputs: bool = False) -> str | None:
         try:
             with self._nodes.transaction():
@@ -523,7 +542,7 @@ class _Control:
     def _projection(self, nodes: list[int], edges: list[tuple[int, int]]) -> MindMapProjection:
         return calculate_mind_map_projection(
             nodes, edges, self._graph_ui.get_collapsed_node_ids(),
-            self._nodes.get_many(nodes, ["weight"]),
+            self._nodes.get_many(nodes, ["weight", "h_weight"]),
         )
 
     def _existing_selection(

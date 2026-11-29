@@ -81,6 +81,8 @@ class VisualizationAPI(Protocol):
           configured conversion limit, is used by Mind Map Projection for neighbor
           ordering and, for roots, component ordering. Absent or unconvertible
           text uses zero.
+        - ``h_weight``: Mind Map Projection root selection uses this optional signed
+          integer text. Absent or unconvertible text uses zero.
         - ``color``: Exact lowercase ``green``, ``red``, ``blue``,
           ``white``, ``gray``, ``orange``, and ``yellow`` select themed
           border colors. An absent or unsupported value, or a missing
@@ -246,7 +248,7 @@ class VisualizationAPI(Protocol):
         usable empty viewer.
 
         On every accepted snapshot, Visualization reads complete nodes and
-        edges from Nodes, along with type, membership, and weight properties, and
+        edges from Nodes, along with type, membership, `weight`, and `h_weight` properties, and
         reads collapsed IDs and the active container ID from Graph UI. It
         passes these inputs to Mind Map Projection. The returned graph supplies
         the ordered visible forest for Mind Map Logical Layout and the visible edges
@@ -417,7 +419,7 @@ def open_visualization(
     The caller supplies the absolute path of the workspace backing Nodes.
     The viewer passes it to every render context, including during refresh.
 
-    Opening reads complete graph nodes and edges, membership, type, and weight
+    Opening reads complete graph nodes and edges, membership, type, and both weight
     properties, and current Graph UI state including the active container ID.
     It calculates Mind Map Projection, resolves visible node types, and calls
     ``NodeType.render()``. It then accepts the supplied layout and geometry as
