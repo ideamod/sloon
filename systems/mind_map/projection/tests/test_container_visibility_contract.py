@@ -1,5 +1,5 @@
-from systems.visible_graph import calculate_reveal_plan, calculate_visible_graph
-from systems.visible_graph import filter_container_graph
+from systems.mind_map.projection import calculate_reveal_plan, calculate_mind_map_projection
+from systems.mind_map.projection import filter_container_graph
 
 
 def test_visibility_filters_membership_before_collapse_and_reveal():
@@ -17,7 +17,7 @@ def test_visibility_filters_membership_before_collapse_and_reveal():
     }
 
     def project(active):
-        return calculate_visible_graph(nodes, edges, {3, 6}, properties, active)
+        return calculate_mind_map_projection(nodes, edges, {3, 6}, properties, active)
 
     assert project("").nodes == (1, 2, 9)
     assert project("1").nodes == (3,)
@@ -27,7 +27,7 @@ def test_visibility_filters_membership_before_collapse_and_reveal():
     assert project("1").omitted_node_ids == set()
     assert calculate_reveal_plan(project("1"), 4) == (3,)
     assert calculate_reveal_plan(project("1"), 8) is None
-    expanded = calculate_visible_graph(nodes, edges, set(), properties, "1")
+    expanded = calculate_mind_map_projection(nodes, edges, set(), properties, "1")
     assert expanded.edges == ((3, 4), (3, 5))
     assert expanded.forest == project("1").forest
 

@@ -2,9 +2,9 @@
 
 import pytest
 
-from systems.logical_layout import calculate_layout
-from systems.logical_layout.spec.schema import ComponentLayout, LogicalLayout, NodePlacement
-from systems.visible_graph.spec.schema import DisplayForest
+from systems.mind_map.logical_layout import calculate_mind_map_layout
+from systems.mind_map.logical_layout.spec.schema import ComponentLayout, MindMapLogicalLayout, NodePlacement
+from systems.mind_map.projection.spec.schema import DisplayForest
 
 
 def _uneven_forest():
@@ -18,7 +18,7 @@ def _uneven_forest():
 
 
 def test_places_children_after_complete_sibling_subtrees():
-    result = calculate_layout(_uneven_forest())
+    result = calculate_mind_map_layout(_uneven_forest())
     assert result.layout.components[0].placements == (
         NodePlacement(10, 0, 0),
         NodePlacement(6, 1, 0), NodePlacement(5, 1, 1),
@@ -39,7 +39,7 @@ def test_places_children_after_complete_sibling_subtrees():
 
 
 def test_sibling_uses_the_height_of_a_preceding_deep_branch():
-    result = calculate_layout(DisplayForest(
+    result = calculate_mind_map_layout(DisplayForest(
         (1,),
         {1: (2, 3, 9), 2: (4,), 3: (8,), 4: (5, 6), 5: (), 6: (7,), 7: (), 8: (), 9: ()},
     ))
@@ -51,7 +51,7 @@ def test_sibling_uses_the_height_of_a_preceding_deep_branch():
 
 
 def test_navigation_uses_global_rows_and_prefers_the_upper_node_on_ties():
-    result = calculate_layout(_uneven_forest())
+    result = calculate_mind_map_layout(_uneven_forest())
     assert result.right(10) == 6
     assert result.left(2) == 4  # Equidistant from the next tree's node 8.
     assert result.right(1) == 3
@@ -64,7 +64,7 @@ def test_navigation_uses_global_rows_and_prefers_the_upper_node_on_ties():
 
 
 def test_empty_forest_and_unknown_node_queries():
-    result = calculate_layout(DisplayForest((), {}))
+    result = calculate_mind_map_layout(DisplayForest((), {}))
     assert result.layout.components == ()
     for query in (result.get_component, result.get_column, result.get_position,
                   result.left, result.right, result.up, result.down):
@@ -76,7 +76,7 @@ def test_deep_tree_has_no_recursion_limit():
     node_count = 1200
     children = {node: (node + 1,) for node in range(node_count - 1)}
     children[node_count - 1] = ()
-    result = calculate_layout(DisplayForest((0,), children))
+    result = calculate_mind_map_layout(DisplayForest((0,), children))
     assert result.get_position(node_count - 1) == 0
     assert result.get_column(node_count - 1) == node_count - 1
 
@@ -93,12 +93,12 @@ def test_deep_tree_has_no_recursion_limit():
 )
 def test_rejects_malformed_forest(forest):
     with pytest.raises(ValueError):
-        calculate_layout(forest)
+        calculate_mind_map_layout(forest)
 
 
 def test_snapshot_materializes_compact_columns():
     component = ComponentLayout(((), (30, 10), (), (20,)))
-    layout = LogicalLayout((component,))
+    layout = MindMapLogicalLayout((component,))
 
     assert component.row_indices == ((), (0, 1), (), (0,))
     assert component.placements == (
@@ -116,4 +116,4 @@ def test_snapshot_rejects_invalid_row_indices(rows):
 
 def test_snapshot_rejects_duplicate_nodes():
     with pytest.raises(ValueError):
-        LogicalLayout((ComponentLayout(((1,),)), ComponentLayout(((1,),))))
+        MindMapLogicalLayout((ComponentLayout(((1,),)), ComponentLayout(((1,),))))

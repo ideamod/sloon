@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping, cast
 
-from systems.logical_layout.spec.schema import LogicalLayout
+from systems.mind_map.logical_layout.spec.schema import MindMapLogicalLayout
 
 from ..spec.api import GeometryAPI
 from ..spec.schema import NODE_WIDTH, Geometry, Rect, Size
@@ -41,7 +41,7 @@ def _validate_sizes(nodes: frozenset[int], sizes: dict[int, Size]) -> None:
 
 
 def calculate_geometry(
-    layout: LogicalLayout,
+    layout: MindMapLogicalLayout,
     sizes: dict[int, Size],
     column_gap: int = 4,
     row_gap: int = 0,
@@ -53,8 +53,8 @@ def calculate_geometry(
     _validate_gap("component_gap", component_gap)
     if type(node_width) is not int or node_width < 3:
         raise ValueError("node_width must be an integer of at least 3")
-    if not isinstance(layout, LogicalLayout):
-        raise ValueError("layout must be a LogicalLayout")
+    if not isinstance(layout, MindMapLogicalLayout):
+        raise ValueError("layout must be a MindMapLogicalLayout")
     _validate_sizes(layout.node_ids, sizes)
 
     column_x: dict[int, int] = {}

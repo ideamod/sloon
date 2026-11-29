@@ -19,12 +19,12 @@ from systems.geometry import calculate_geometry
 from systems.geometry.spec.api import GeometryAPI
 from systems.geometry.spec.schema import Geometry, Rect, Size
 from systems.graph_ui.spec.api import GraphUIAPI
-from systems.logical_layout import calculate_layout
-from systems.logical_layout.spec.api import LogicalLayoutAPI
-from systems.logical_layout.spec.schema import ComponentLayout, LogicalLayout
+from systems.mind_map.logical_layout import calculate_mind_map_layout
+from systems.mind_map.logical_layout.spec.api import MindMapLogicalLayoutAPI
+from systems.mind_map.logical_layout.spec.schema import ComponentLayout, MindMapLogicalLayout
 from systems.nodes import Nodes
 from systems.node_types.spec.api import NodeContext, NodeRender, NodeType
-from systems.visible_graph import DisplayForest, VisibleGraph, calculate_visible_graph
+from systems.mind_map.projection import DisplayForest, MindMapProjection, calculate_mind_map_projection
 
 
 _THEME_PATH = Path(__file__).resolve().parents[1] / "config" / "theme.yaml"
@@ -98,14 +98,14 @@ class _Snapshot:
     rectangles: Mapping[int, Rect]
     width: int
     height: int
-    logical_layout: LogicalLayoutAPI
+    logical_layout: MindMapLogicalLayoutAPI
 
 
 @dataclass(frozen=True, slots=True)
 class _ReadState:
     raw_nodes: list[int]
     raw_edges: list[tuple[int, int]]
-    visible_graph: VisibleGraph
+    projection: MindMapProjection
     selected_node: int | None
     node_width: int
     node_height: int
@@ -212,14 +212,14 @@ def _read_presentations(
     return titles, border_styles, statuses, colors
 
 
-def _project_visible_graph(
+def _project_mind_map(
     nodes: Nodes,
     graph_ui: GraphUIAPI,
     raw_nodes: list[int],
     raw_edges: list[tuple[int, int]],
     collapsed_node_ids: set[int],
-) -> VisibleGraph:
-    return calculate_visible_graph(
+) -> MindMapProjection:
+    return calculate_mind_map_projection(
         raw_nodes,
         raw_edges,
         collapsed_node_ids,
@@ -238,7 +238,7 @@ def _read_dependency_state(
         raw_nodes = _validate_node_ids(nodes.list_nodes())
         raw_edges = _validate_edges(nodes.list_edges(), raw_nodes)
         collapsed_node_ids = graph_ui.get_collapsed_node_ids()
-        visible = _project_visible_graph(
+        visible = _project_mind_map(
             nodes,
             graph_ui,
             raw_nodes,
@@ -264,7 +264,7 @@ def _read_dependency_state(
     return _ReadState(
         raw_nodes=raw_nodes,
         raw_edges=raw_edges,
-        visible_graph=visible,
+        projection=visible,
         selected_node=selected_node,
         node_width=node_width,
         node_height=node_height,
@@ -319,12 +319,12 @@ def _fixed_sizes(
     return {node: size for node in nodes}
 
 
-def _layout_nodes(logical_layout: LogicalLayoutAPI) -> list[int]:
+def _layout_nodes(logical_layout: MindMapLogicalLayoutAPI) -> list[int]:
     try:
         layout = logical_layout.layout
     except Exception as error:
         raise ValueError("invalid logical layout") from error
-    if not isinstance(layout, LogicalLayout) or not isinstance(layout.components, tuple):
+    if not isinstance(layout, MindMapLogicalLayout) or not isinstance(layout.components, tuple):
         raise ValueError("invalid logical layout")
     nodes: list[int] = []
     for component in layout.components:
@@ -439,7 +439,7 @@ def _make_snapshot(
     *,
     raw_nodes: list[int],
     raw_edges: list[tuple[int, int]],
-    visible_graph: VisibleGraph,
+    projection: MindMapProjection,
     selected_node: int | None,
     node_width: int,
     node_height: int,
@@ -448,11 +448,11 @@ def _make_snapshot(
     border_styles: dict[int, str],
     statuses: dict[int, str],
     colors: dict[int, str],
-    logical_layout: LogicalLayoutAPI,
+    logical_layout: MindMapLogicalLayoutAPI,
     geometry: GeometryAPI,
 ) -> _Snapshot:
-    nodes = list(visible_graph.nodes)
-    indicator_nodes = visible_graph.collapsed_branch_ids
+    nodes = list(projection.nodes)
+    indicator_nodes = projection.collapsed_branch_ids
     if type(selected_node) is not int and selected_node is not None:
         raise ValueError("selected node must be an integer or None")
     if indicator_nodes and node_width < 6:
@@ -476,10 +476,10 @@ def _make_snapshot(
     return _Snapshot(
         tuple(raw_nodes),
         tuple(raw_edges),
-        visible_graph.nodes,
-        visible_graph.edges,
-        visible_graph.visible_forest,
-        visible_graph.omitted_node_ids,
+        projection.nodes,
+        projection.edges,
+        projection.visible_forest,
+        projection.omitted_node_ids,
         indicator_nodes,
         selected_node if selected_node in set(nodes) else None,
         node_width,
@@ -787,7 +787,7 @@ class _Visualization:
             self._workspace_path,
         )
 
-    def refresh(self, logical_layout: LogicalLayoutAPI | None = None, geometry: GeometryAPI | None = None) -> None:
+    def refresh(self, logical_layout: MindMapLogicalLayoutAPI | None = None, geometry: GeometryAPI | None = None) -> None:
         if (logical_layout is None) != (geometry is None):
             raise ValueError("logical_layout and geometry must be supplied together")
         self._refresh(self._read_state(), logical_layout, geometry)
@@ -795,7 +795,7 @@ class _Visualization:
     def _refresh(
         self,
         state: _ReadState,
-        logical_layout: LogicalLayoutAPI | None = None,
+        logical_layout: MindMapLogicalLayoutAPI | None = None,
         geometry: GeometryAPI | None = None,
         *,
         allow_topology_change: bool = False,
@@ -808,16 +808,16 @@ class _Visualization:
         if logical_layout is None:
             if topology_changed and not allow_topology_change:
                 raise ValueError("graph topology changed without updated placement")
-            forest = state.visible_graph.visible_forest
+            forest = state.projection.visible_forest
             placement_changed = topology_changed or forest != previous.forest
-            logical_layout = calculate_layout(forest) if placement_changed else previous.logical_layout
+            logical_layout = calculate_mind_map_layout(forest) if placement_changed else previous.logical_layout
             if placement_changed or (
                 state.node_width != previous.node_width
                 or state.node_height != previous.node_height
                 or state.show_node_ids != previous.show_node_ids
             ):
                 sizes = _fixed_sizes(
-                    list(state.visible_graph.nodes),
+                    list(state.projection.nodes),
                     state.node_width,
                     state.node_height,
                     state.show_node_ids,
@@ -842,13 +842,13 @@ class _Visualization:
 
 def _snapshot_from_state(
     state: _ReadState,
-    logical_layout: LogicalLayoutAPI,
+    logical_layout: MindMapLogicalLayoutAPI,
     geometry: GeometryAPI,
 ) -> _Snapshot:
     return _make_snapshot(
         raw_nodes=state.raw_nodes,
         raw_edges=state.raw_edges,
-        visible_graph=state.visible_graph,
+        projection=state.projection,
         selected_node=state.selected_node,
         node_width=state.node_width,
         node_height=state.node_height,
@@ -866,7 +866,7 @@ def open_visualization(
     nodes_api: Nodes,
     graph_ui: GraphUIAPI,
     node_type_resolver: Callable[[str], NodeType],
-    logical_layout: LogicalLayoutAPI,
+    logical_layout: MindMapLogicalLayoutAPI,
     geometry: GeometryAPI,
     *,
     workspace_path: Path,

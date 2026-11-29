@@ -19,8 +19,8 @@ from textual.geometry import Region
 from systems.geometry import calculate_geometry
 from systems.geometry.spec.api import GeometryAPI
 from systems.geometry.spec.schema import NODE_WIDTH, Geometry, Rect, Size
-from systems.logical_layout import calculate_layout
-from systems.logical_layout.spec.schema import ComponentLayout, LogicalLayout
+from systems.mind_map.logical_layout import calculate_mind_map_layout
+from systems.mind_map.logical_layout.spec.schema import ComponentLayout, MindMapLogicalLayout
 from systems.nodes import Nodes
 from systems.visualization import app as visualization_app
 from systems.node_types.spec.api import NodeContext, NodeRender
@@ -34,7 +34,7 @@ from systems.visualization.impl.visualization import (
     _VisualizationApp,
     _render_snapshot,
 )
-from systems.visible_graph import calculate_visible_graph
+from systems.mind_map.projection import calculate_mind_map_projection
 
 
 def test_theme_loads_relative_to_visualization_and_validates_values(monkeypatch, tmp_path) -> None:
@@ -268,8 +268,8 @@ class FakeNodeTypeResolver:
 
 
 @dataclass(frozen=True)
-class FakeLogicalLayout:
-    layout: LogicalLayout
+class FakeMindMapLogicalLayout:
+    layout: MindMapLogicalLayout
 
 
 @dataclass(frozen=True)
@@ -283,14 +283,14 @@ class FakeGeometry:
             raise KeyError(node_id) from None
 
 
-def logical_layout(*columns: tuple[int, ...]) -> FakeLogicalLayout:
+def logical_layout(*columns: tuple[int, ...]) -> FakeMindMapLogicalLayout:
     if not columns:
-        layout = LogicalLayout(components=())
+        layout = MindMapLogicalLayout(components=())
     else:
-        layout = LogicalLayout(
+        layout = MindMapLogicalLayout(
             components=(ComponentLayout(columns=tuple(columns)),)
         )
-    return FakeLogicalLayout(layout)
+    return FakeMindMapLogicalLayout(layout)
 
 
 def geometry_for(
@@ -335,7 +335,7 @@ def open_two_node_viewer(
     FakeGraphUI,
     dict[int, object],
     FakeNodeTypeResolver,
-    FakeLogicalLayout,
+    FakeMindMapLogicalLayout,
     GeometryAPI,
 ]:
     graph = FakeNodes(nodes=[1, 2], edges=[(1, 2)])
@@ -422,12 +422,12 @@ def open_single_node_viewer(
 
 def projected_placement(nodes, graph_ui, resolver):
     node_ids = nodes.list_nodes()
-    visible = calculate_visible_graph(
+    visible = calculate_mind_map_projection(
         node_ids, nodes.list_edges(), graph_ui.get_collapsed_node_ids(),
         nodes.get_many(node_ids, ["type", "container_id", "weight"]),
         graph_ui.get_active_container_id(),
     )
-    layout = calculate_layout(visible.visible_forest)
+    layout = calculate_mind_map_layout(visible.visible_forest)
     sizes = measure_nodes_sizes(
         list(visible.nodes), nodes, resolver,
         graph_ui.node_width, graph_ui.node_height, graph_ui.show_node_ids,
@@ -785,7 +785,7 @@ def test_open_visualization_accepts_empty_graph() -> None:
     ids=["missing-node", "extra-node"],
 )
 def test_open_visualization_rejects_inexact_layout_node_coverage(
-    bad_layout: FakeLogicalLayout,
+    bad_layout: FakeMindMapLogicalLayout,
 ) -> None:
     graph = FakeNodes(nodes=[1, 2], edges=[(1, 2)])
     properties, node_type_resolver = {}, FakeNodeTypeResolver()

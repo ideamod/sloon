@@ -21,7 +21,7 @@ class ComponentLayout:
     Column indices are global. Empty columns are preserved.
     Node IDs within each column are ordered top to bottom.
     Row indices parallel the node IDs in columns and increase strictly within
-    each column. Logical Layout materializes consecutive rows starting at zero
+    each column. Mind Map Logical Layout materializes consecutive rows starting at zero
     for a component constructed with only columns.
     Placements give consumers explicit node positions. Row count includes
     unoccupied rows through the last occupied row, or is zero for no nodes.
@@ -66,7 +66,7 @@ class ComponentLayout:
 
 
 @dataclass(frozen=True)
-class LogicalLayout:
+class MindMapLogicalLayout:
     """Logical arrangement of a visible display forest.
 
     Components are ordered top to bottom.

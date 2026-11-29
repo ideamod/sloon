@@ -24,7 +24,7 @@ class DependencySpecGeneratorTests(unittest.TestCase):
         specs: dict[str, str] | None = None,
     ) -> Path:
         system = self.root / "systems" / name
-        system.mkdir()
+        system.mkdir(parents=True)
         if dependencies:
             manifest = "dependencies:\n" + "".join(
                 f"  - {dependency}\n" for dependency in dependencies
@@ -42,7 +42,8 @@ class DependencySpecGeneratorTests(unittest.TestCase):
     def document_for(self, system_name: str) -> str:
         documents = build_documents(self.root)
         document = next(
-            item for item in documents if item.path.parent.parent.name == system_name
+            item for item in documents
+            if item.path.parent.parent == (self.root / "systems" / system_name).resolve()
         )
         return document.content
 
@@ -63,6 +64,20 @@ class DependencySpecGeneratorTests(unittest.TestCase):
         self.assertNotIn("## gamma", content)
         self.assertNotIn("gamma api", content)
         self.assertNotIn("alpha api", content)
+
+    def test_nested_systems_resolve_by_path_and_the_group_has_no_document(self) -> None:
+        self.add_system("consumer", ["group/layout"], {"api.py": "consumer\n"})
+        self.add_system("group/layout", ["group/projection"], {"api.py": "layout\n"})
+        self.add_system("group/projection", [], {"api.py": "projection\n"})
+
+        affected = generate(self.root)
+
+        self.assertEqual(len(affected), 3)
+        self.assertFalse((self.root / "systems/group/.generated").exists())
+        consumer = self.document_for("consumer")
+        self.assertIn("systems/group/layout/spec/api.py", consumer)
+        self.assertNotIn("group/projection", consumer)
+        self.assertIn("systems/group/projection/spec/api.py", self.document_for("group/layout"))
 
     def test_dependencies_and_specification_files_are_alphabetical(self) -> None:
         self.add_system("consumer", ["zulu", "alpha"], {"api.py": "consumer\n"})

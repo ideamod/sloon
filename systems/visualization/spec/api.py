@@ -1,9 +1,9 @@
 """Public contract for terminal graph visualization.
 
 Visualization is a read-only presentation system. It projects complete Graph
-and Graph UI collapse state through Visible Graph, then renders property set
-state with Textual using placement calculated by Logical Layout and Geometry.
-Visible Graph owns visibility and connection selection. Visualization draws
+and Graph UI collapse state through Mind Map Projection, then renders property set
+state with Textual using placement calculated by Mind Map Logical Layout and Geometry.
+Mind Map Projection owns visibility and connection selection. Visualization draws
 the retained connections and reads application state without editing it.
 """
 
@@ -13,7 +13,7 @@ from typing import Callable, Protocol
 from systems.geometry.spec.api import GeometryAPI
 from systems.geometry.spec.schema import Size
 from systems.graph_ui.spec.api import GraphUIAPI
-from systems.logical_layout.spec.api import LogicalLayoutAPI
+from systems.mind_map.logical_layout.spec.api import MindMapLogicalLayoutAPI
 from systems.nodes import Nodes
 from systems.node_types.spec.api import NodeType
 
@@ -78,7 +78,7 @@ class VisualizationAPI(Protocol):
           by omitting controls uses ``NodeRender.title``, with the same text
           handling. If that result is empty, the interior is blank.
         - ``weight``: Text accepted by Python's ``int()``, including its
-          configured conversion limit, is used by Visible Graph for neighbor
+          configured conversion limit, is used by Mind Map Projection for neighbor
           ordering and, for roots, component ordering. Absent or unconvertible
           text uses zero.
         - ``color``: Exact lowercase ``green``, ``red``, ``blue``,
@@ -136,7 +136,7 @@ class VisualizationAPI(Protocol):
         raises ``ValueError`` during opening or explicit refresh. Polling
         retains the last valid snapshot. Any node type can choose any style.
 
-        A visible endpoint marked by Visible Graph for an omitted connection
+        A visible endpoint marked by Mind Map Projection for an omitted connection
         has a red lowercase ``o`` at every border cell, including corners
         and separator junctions. This takes precedence over the usual border
         color, border style, and corner status square. Selection background,
@@ -248,13 +248,13 @@ class VisualizationAPI(Protocol):
         On every accepted snapshot, Visualization reads complete nodes and
         edges from Nodes, along with type, membership, and weight properties, and
         reads collapsed IDs and the active container ID from Graph UI. It
-        passes these inputs to Visible Graph. The returned graph supplies
-        the ordered visible forest for Logical Layout and the visible edges
+        passes these inputs to Mind Map Projection. The returned graph supplies
+        the ordered visible forest for Mind Map Logical Layout and the visible edges
         and omission marks for rendering. Geometry converts the layout to
         physical rectangles.
         Visualization reads titles for the returned nodes. Visibility
         traversal and filtering remain exclusively
-        owned by Visible Graph. Collapse does not change occupied node sizes;
+        owned by Mind Map Projection. Collapse does not change occupied node sizes;
         collapsed and expanded nodes with the same ID-visibility setting have
         identical Geometry dimensions.
 
@@ -286,7 +286,7 @@ class VisualizationAPI(Protocol):
 
     def refresh(
         self,
-        logical_layout: LogicalLayoutAPI | None = None,
+        logical_layout: MindMapLogicalLayoutAPI | None = None,
         geometry: GeometryAPI | None = None,
     ) -> None:
         """Replace the displayed snapshot after an external state change.
@@ -294,7 +294,7 @@ class VisualizationAPI(Protocol):
         On every call, the viewer rereads complete nodes, edges, and relevant
         properties from the retained ``Nodes`` API. It reads collapsed IDs,
         selection, width, height, ID visibility, and the active container ID
-        from ``GraphUIAPI``. It projects the active graph with Visible Graph,
+        from ``GraphUIAPI``. It projects the active graph with Mind Map Projection,
         resolves each visible node type, and calls ``NodeType.render()`` for
         its border style. It never calls
         ``NodeType.execute()``. Text is rewrapped from the property set title, or
@@ -322,7 +322,7 @@ class VisualizationAPI(Protocol):
         supplied system.
 
         Newly supplied layout and geometry must each contain exactly the nodes
-        currently returned by Visible Graph. Every geometry rectangle
+        currently returned by Mind Map Projection. Every geometry rectangle
         represents one node's complete occupied envelope and must have the exact
         dimensions returned for that node by :func:`measure_node_sizes` using
         the same property set state and current graph-UI width and
@@ -390,13 +390,13 @@ def measure_node_sizes(
 
     ``node_width`` must be an integer of at least 3, ``node_height`` must be an
     integer of at least 1, and ``show_node_ids`` must be a bool. ``node_ids``
-    is normally the visible-node snapshot returned by Visible Graph and must
+    is normally the visible-node snapshot returned by Mind Map Projection and must
     contain unique integers.
     ``ValueError`` is raised for duplicate IDs, invalid dimensions, or a
     property result that is not a dictionary of text keys and values.
     Dependency lookup errors otherwise propagate. The existing
     geometry ``Size`` is returned directly. For an empty ``node_ids`` list,
-    the result is empty and no shared occupied width is needed. Logical Layout
+    the result is empty and no shared occupied width is needed. Mind Map Logical Layout
     and Geometry receive only these sizes and remain independent of property set
     titles, node types, and the meaning of the reserved external-ID row.
     """
@@ -407,7 +407,7 @@ def open_visualization(
     nodes: Nodes,
     graph_ui: GraphUIAPI,
     node_type_resolver: Callable[[str], NodeType],
-    logical_layout: LogicalLayoutAPI,
+    logical_layout: MindMapLogicalLayoutAPI,
     geometry: GeometryAPI,
     *,
     workspace_path: Path,
@@ -419,7 +419,7 @@ def open_visualization(
 
     Opening reads complete graph nodes and edges, membership, type, and weight
     properties, and current Graph UI state including the active container ID.
-    It calculates Visible Graph, resolves visible node types, and calls
+    It calculates Mind Map Projection, resolves visible node types, and calls
     ``NodeType.render()``. It then accepts the supplied layout and geometry as
     the initial visible display snapshot. The property set title is the primary
     source of text inside each node, with ``NodeRender.title`` as the fallback
@@ -429,7 +429,7 @@ def open_visualization(
     ownership of none of them.
 
     The layout and geometry must each contain exactly the nodes currently
-    returned by Visible Graph. Geometry rectangles are occupied envelopes
+    returned by Mind Map Projection. Geometry rectangles are occupied envelopes
     rather than main-node rectangles, and their dimensions must match
     :func:`measure_node_sizes` for those node IDs using the supplied property set
     API and current graph-UI width, height, and ID visibility. A mismatch or a
@@ -444,7 +444,7 @@ def open_visualization(
     derives the right-aligned main rectangle, wrapped text, and plain ID from
     each accepted occupied envelope. Geometry remains unaware of all three.
 
-    The caller supplies the initial Logical Layout and Geometry. If later
+    The caller supplies the initial Mind Map Logical Layout and Geometry. If later
     dependency reads or placement calculations fail, polling retains the
     last successful snapshot.
 

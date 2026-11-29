@@ -4,13 +4,13 @@ import unittest
 from itertools import combinations
 
 from systems.geometry import Geometry, Rect, Size, calculate_geometry
-from systems.logical_layout.spec.schema import ComponentLayout, LogicalLayout
+from systems.mind_map.logical_layout.spec.schema import ComponentLayout, MindMapLogicalLayout
 
 
 def _layout(
     *components: tuple[tuple[int, ...], ...],
-) -> LogicalLayout:
-    return LogicalLayout(
+) -> MindMapLogicalLayout:
+    return MindMapLogicalLayout(
         tuple(ComponentLayout(columns) for columns in components)
     )
 
@@ -26,7 +26,7 @@ def _overlap(first: Rect, second: Rect) -> bool:
 
 class GeometryContractTests(unittest.TestCase):
     def test_empty_layout_produces_empty_geometry(self) -> None:
-        result = calculate_geometry(LogicalLayout(components=()), {})
+        result = calculate_geometry(MindMapLogicalLayout(components=()), {})
 
         self.assertEqual(result.geometry, Geometry(nodes={}, width=0, height=0))
 
@@ -161,7 +161,7 @@ class GeometryContractTests(unittest.TestCase):
         self.assertEqual(result.geometry.width, 44)
 
     def test_translates_explicit_sparse_rows_and_columns(self) -> None:
-        layout = LogicalLayout((
+        layout = MindMapLogicalLayout((
             ComponentLayout(
                 columns=((), (30, 10), (), (20, 40), ()),
                 row_indices=((), (1, 3), (), (0, 3), ()),

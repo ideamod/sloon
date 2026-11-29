@@ -1,13 +1,13 @@
 from typing import Protocol
 
-from systems.visible_graph.spec.schema import DisplayForest
+from systems.mind_map.projection.spec.schema import DisplayForest
 
-from .schema import LogicalLayout
+from .schema import MindMapLogicalLayout
 
 
-class LogicalLayoutAPI(Protocol):
+class MindMapLogicalLayoutAPI(Protocol):
     @property
-    def layout(self) -> LogicalLayout:
+    def layout(self) -> MindMapLogicalLayout:
         """Return the calculated logical layout."""
         ...
 
@@ -71,7 +71,7 @@ class LogicalLayoutAPI(Protocol):
         ...
 
 
-def calculate_layout(forest: DisplayForest) -> LogicalLayoutAPI:
+def calculate_mind_map_layout(forest: DisplayForest) -> MindMapLogicalLayoutAPI:
     """Assign logical positions to the supplied visible display forest.
 
     Preserve the supplied root and child ordering. Place each root in column

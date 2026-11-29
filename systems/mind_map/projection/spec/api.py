@@ -1,6 +1,6 @@
 """Public contract for calculating visible graph projections."""
 
-from .schema import VisibleGraph
+from .schema import MindMapProjection
 
 
 def filter_container_graph(
@@ -28,13 +28,13 @@ def filter_container_graph(
     ...
 
 
-def calculate_visible_graph(
+def calculate_mind_map_projection(
     nodes: list[int],
     edges: list[tuple[int, int]],
     collapsed_node_ids: set[int],
     properties: dict[int, dict[str, str]] | None = None,
     active_container_id: str = "",
-) -> VisibleGraph:
+) -> MindMapProjection:
     """Construct the display forest and its visible projection.
 
     Filter membership through :func:`filter_container_graph`. Use undirected
@@ -70,7 +70,7 @@ def calculate_visible_graph(
 
 
 def calculate_reveal_plan(
-    graph: VisibleGraph,
+    graph: MindMapProjection,
     target_node_id: int,
 ) -> tuple[int, ...] | None:
     """Return collapsed ancestors of the target in root-to-target order.

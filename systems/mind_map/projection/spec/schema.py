@@ -1,4 +1,4 @@
-"""Public immutable projection types for Visible Graph."""
+"""Public immutable projection types for Mind Map Projection."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -17,7 +17,7 @@ class DisplayForest:
 
 
 @dataclass(frozen=True)
-class VisibleGraph:
+class MindMapProjection:
     """Complete and visible display forests with derived connection state.
 
     Edges retain their stored direction. Omitted edges and their endpoints

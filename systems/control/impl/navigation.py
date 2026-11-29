@@ -8,13 +8,13 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from systems.graph_ui.spec.api import GraphUIAPI
-from systems.logical_layout import calculate_layout
+from systems.mind_map.logical_layout import calculate_mind_map_layout
 from systems.nodes import NodeNotFoundError, Nodes, NodesError
 from systems.node_types.spec.api import NodeContext, NodeType
-from systems.visible_graph import (
-    VisibleGraph,
+from systems.mind_map.projection import (
+    MindMapProjection,
     calculate_reveal_plan,
-    calculate_visible_graph,
+    calculate_mind_map_projection,
     filter_container_graph,
 )
 
@@ -92,7 +92,7 @@ class _Control:
         nodes, edges, _ = self._active_graph()
         if node_id not in nodes:
             return False
-        plan = calculate_reveal_plan(self._visible_graph(nodes, edges), node_id)
+        plan = calculate_reveal_plan(self._projection(nodes, edges), node_id)
         if plan is None:
             return False
         for collapsed_node_id in plan:
@@ -146,16 +146,16 @@ class _Control:
 
     def move(self, direction: Direction) -> int | None:
         members, edges, _ = self._active_graph()
-        visible_graph = self._visible_graph(members, edges)
-        selected = self._existing_selection(visible_graph)
+        projection = self._projection(members, edges)
+        selected = self._existing_selection(projection)
         if selected is None:
-            if not visible_graph.nodes:
+            if not projection.nodes:
                 return None
-            selected = visible_graph.nodes[0]
+            selected = projection.nodes[0]
             self._graph_ui.select_node(selected)
             return selected
 
-        layout = calculate_layout(visible_graph.visible_forest)
+        layout = calculate_mind_map_layout(projection.visible_forest)
         lookup = {
             Direction.LEFT: layout.left,
             Direction.RIGHT: layout.right,
@@ -173,7 +173,7 @@ class _Control:
     def create_output(self) -> int | None:
         with self._nodes.transaction():
             members, edges, active_id = self._active_graph()
-            selected = self._existing_selection(self._visible_graph(members, edges))
+            selected = self._existing_selection(self._projection(members, edges))
             if selected is None:
                 return None
             new_node = self._create_node(active_id)
@@ -184,7 +184,7 @@ class _Control:
     def create_input(self) -> int | None:
         with self._nodes.transaction():
             members, edges, active_id = self._active_graph()
-            selected = self._existing_selection(self._visible_graph(members, edges))
+            selected = self._existing_selection(self._projection(members, edges))
             if selected is None:
                 return None
             new_node = self._create_node(active_id)
@@ -207,7 +207,7 @@ class _Control:
     def delete_selected(self) -> int | None:
         with self._nodes.transaction():
             members, edges, _ = self._active_graph()
-            selected = self._existing_selection(self._visible_graph(members, edges))
+            selected = self._existing_selection(self._projection(members, edges))
             if selected is None:
                 return None
             is_container = self._nodes.get(selected, "type", "") == "container"
@@ -250,7 +250,7 @@ class _Control:
     def connect(self, target_id: int) -> bool:
         with self._nodes.transaction():
             members, internal_edges, _ = self._active_graph()
-            selected = self._existing_selection(self._visible_graph(members, internal_edges))
+            selected = self._existing_selection(self._projection(members, internal_edges))
             if (
                 selected is None
                 or type(target_id) is not int
@@ -318,7 +318,7 @@ class _Control:
 
     def toggle_selected_collapse(self) -> bool | None:
         members, edges, _ = self._active_graph()
-        graph = self._visible_graph(members, edges)
+        graph = self._projection(members, edges)
         selected = self._existing_selection(graph)
         if selected is None or not graph.forest.children[selected]:
             return None
@@ -499,23 +499,23 @@ class _Control:
             self._graph_ui.get_active_container_id(),
         )
 
-    def _visible_graph(self, nodes: list[int], edges: list[tuple[int, int]]) -> VisibleGraph:
-        return calculate_visible_graph(
+    def _projection(self, nodes: list[int], edges: list[tuple[int, int]]) -> MindMapProjection:
+        return calculate_mind_map_projection(
             nodes, edges, self._graph_ui.get_collapsed_node_ids(),
             self._nodes.get_many(nodes, ["weight"]),
         )
 
     def _existing_selection(
         self,
-        visible_graph: VisibleGraph | None = None,
+        projection: MindMapProjection | None = None,
     ) -> int | None:
         selected = self._graph_ui.get_selected_node()
         if selected is None:
             return None
-        if visible_graph is None:
+        if projection is None:
             members, edges, _ = self._active_graph()
-            visible_graph = self._visible_graph(members, edges)
-        if selected not in visible_graph.nodes:
+            projection = self._projection(members, edges)
+        if selected not in projection.nodes:
             return None
         return selected
 

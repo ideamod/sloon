@@ -3,15 +3,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from systems.visible_graph.spec.schema import DisplayForest
+from systems.mind_map.projection.spec.schema import DisplayForest
 
-from ..spec.api import LogicalLayoutAPI
-from ..spec.schema import ComponentLayout, LogicalLayout
+from ..spec.api import MindMapLogicalLayoutAPI
+from ..spec.schema import ComponentLayout, MindMapLogicalLayout
 
 
 @dataclass(frozen=True, slots=True)
-class _LogicalLayoutResult:
-    layout: LogicalLayout
+class _MindMapLogicalLayoutResult:
+    layout: MindMapLogicalLayout
     _components: Mapping[int, int]
     _columns: Mapping[int, int]
     _positions: Mapping[int, int]
@@ -62,7 +62,7 @@ def _closest_node(
     return candidate_nodes[best_index]
 
 
-def calculate_layout(forest: DisplayForest) -> LogicalLayoutAPI:
+def calculate_mind_map_layout(forest: DisplayForest) -> MindMapLogicalLayoutAPI:
     if (
         not isinstance(forest, DisplayForest)
         or not isinstance(forest.roots, tuple)
@@ -141,8 +141,8 @@ def calculate_layout(forest: DisplayForest) -> LogicalLayoutAPI:
                 if column_index + 1 < len(nodes_by_column) else None
             )
 
-    return _LogicalLayoutResult(
-        layout=LogicalLayout(tuple(components)),
+    return _MindMapLogicalLayoutResult(
+        layout=MindMapLogicalLayout(tuple(components)),
         _components=MappingProxyType(component_indexes),
         _columns=MappingProxyType(columns),
         _positions=MappingProxyType(positions),

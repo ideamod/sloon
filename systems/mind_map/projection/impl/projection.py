@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import MappingProxyType
 
-from ..spec.schema import DisplayForest, VisibleGraph
+from ..spec.schema import DisplayForest, MindMapProjection
 
 
 def filter_container_graph(
@@ -89,13 +89,13 @@ def _weight(properties: dict[str, str]) -> int:
         return 0
 
 
-def calculate_visible_graph(
+def calculate_mind_map_projection(
     nodes: list[int],
     edges: list[tuple[int, int]],
     collapsed_node_ids: set[int],
     properties: dict[int, dict[str, str]] | None = None,
     active_container_id: str = "",
-) -> VisibleGraph:
+) -> MindMapProjection:
     nodes, edges, collapsed = _validate_inputs(nodes, edges, collapsed_node_ids)
     properties = {} if properties is None else properties
     members, internal_edges, _ = filter_container_graph(
@@ -158,7 +158,7 @@ def calculate_visible_graph(
             pending_visible.extend(reversed(children[node]))
 
     ordered_roots = tuple(roots)
-    return VisibleGraph(
+    return MindMapProjection(
         forest=DisplayForest(
             ordered_roots, MappingProxyType({node: tuple(ids) for node, ids in children.items()}),
         ),
@@ -173,7 +173,7 @@ def calculate_visible_graph(
 
 
 def calculate_reveal_plan(
-    graph: VisibleGraph,
+    graph: MindMapProjection,
     target_node_id: int,
 ) -> tuple[int, ...] | None:
     if type(target_node_id) is not int:

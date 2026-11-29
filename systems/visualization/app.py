@@ -4,26 +4,26 @@ from pathlib import Path
 
 from systems.geometry import calculate_geometry
 from systems.graph_ui.spec.api import GraphUIAPI
-from systems.logical_layout import calculate_layout
+from systems.mind_map.logical_layout import calculate_mind_map_layout
 from systems.nodes import Nodes
 from systems.node_types import resolve_node_type
 from systems.visualization import measure_node_sizes, open_visualization
-from systems.visualization.impl.visualization import _project_visible_graph
+from systems.visualization.impl.visualization import _project_mind_map
 
 
 def main(nodes_api: Nodes, graph_ui: GraphUIAPI, workspace_path: Path) -> None:
-    visible_graph = _project_visible_graph(
+    projection = _project_mind_map(
         nodes_api,
         graph_ui,
         nodes_api.list_nodes(),
         nodes_api.list_edges(),
         graph_ui.get_collapsed_node_ids(),
     )
-    nodes = list(visible_graph.nodes)
+    nodes = list(projection.nodes)
     node_width = graph_ui.get_node_width()
     node_height = graph_ui.get_node_height()
     show_node_ids = graph_ui.get_show_node_ids()
-    logical_layout = calculate_layout(visible_graph.visible_forest)
+    logical_layout = calculate_mind_map_layout(projection.visible_forest)
     node_sizes = measure_node_sizes(
         nodes,
         nodes_api,

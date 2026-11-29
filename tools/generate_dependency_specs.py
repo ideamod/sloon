@@ -11,7 +11,7 @@ from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 GENERATED_RELATIVE_PATH = Path(".generated/dependency_specs.md")
-_SYSTEM_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+_SYSTEM_NAME = re.compile(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")
 
 
 class GenerationError(Exception):
@@ -111,15 +111,30 @@ def parse_manifest(path: Path) -> list[str]:
 
 
 def _system_directories(repository_root: Path) -> dict[str, Path]:
+    """Discover systems by their paths relative to the systems directory."""
     systems_root = repository_root / "systems"
-    try:
-        directories = {
-            path.name: path
-            for path in systems_root.iterdir()
+    directories: dict[str, Path] = {}
+
+    def subdirectories(directory: Path) -> list[Path]:
+        return [
+            path for path in directory.iterdir()
             if path.is_dir()
             and not path.name.startswith(".")
             and path.name != "__pycache__"
-        }
+        ]
+
+    def discover(directory: Path) -> None:
+        if not (directory / "dependencies.yaml").is_file() and not (directory / "spec").is_dir():
+            children = subdirectories(directory)
+            if children:
+                for child in children:
+                    discover(child)
+                return
+        directories[directory.relative_to(systems_root).as_posix()] = directory
+
+    try:
+        for directory in subdirectories(systems_root):
+            discover(directory)
     except OSError as error:
         raise GenerationError(f"cannot inspect {systems_root}: {error}") from error
     if not directories:

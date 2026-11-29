@@ -2,7 +2,7 @@
 
 import pytest
 
-from systems.visible_graph import calculate_reveal_plan, calculate_visible_graph
+from systems.mind_map.projection import calculate_reveal_plan, calculate_mind_map_projection
 
 
 def test_depth_first_neighbors_use_weight_and_id_order():
@@ -16,7 +16,7 @@ def test_depth_first_neighbors_use_weight_and_id_order():
         5: {"weight": "invalid"},
         9: {"weight": "-1"},
     }
-    graph = calculate_visible_graph(nodes, edges, set(), properties)
+    graph = calculate_mind_map_projection(nodes, edges, set(), properties)
 
     assert graph.forest.roots == (6, 1, 9)
     assert graph.forest.children == {
@@ -26,7 +26,7 @@ def test_depth_first_neighbors_use_weight_and_id_order():
     assert graph.edges == ((4, 1), (4, 8), (5, 3), (2, 4), (2, 3), (7, 6))
     assert graph.omitted_edges == ((4, 3),)
     assert graph.omitted_node_ids == {3, 4}
-    shuffled = calculate_visible_graph(nodes[::-1], edges[::-1], set(), properties)
+    shuffled = calculate_mind_map_projection(nodes[::-1], edges[::-1], set(), properties)
     assert shuffled.forest == graph.forest
     assert shuffled.omitted_edges == graph.omitted_edges
 
@@ -38,15 +38,15 @@ def test_root_weights_reorder_components_without_changing_roots():
         1: {"weight": "-8"}, 2: {"weight": "9"}, 3: {"weight": "1"},
         4: {"weight": "invalid"}, 6: {"weight": "20"}, 8: {"weight": "30"},
     }
-    before = calculate_visible_graph(nodes, edges, set(), properties)
+    before = calculate_mind_map_projection(nodes, edges, set(), properties)
     properties.update({
         2: {"weight": "-9"}, 3: {"weight": "11"}, 8: {"weight": "1"},
     })
-    reordered_branches = calculate_visible_graph(nodes, edges, set(), properties)
+    reordered_branches = calculate_mind_map_projection(nodes, edges, set(), properties)
     properties.update({
         1: {"weight": "9"}, 6: {"weight": "-30"}, 7: {"weight": "9"},
     })
-    after = calculate_visible_graph(nodes, edges, set(), properties)
+    after = calculate_mind_map_projection(nodes, edges, set(), properties)
 
     assert before.forest.roots == before.visible_forest.roots == (6, 7, 1)
     assert reordered_branches.forest.roots == before.forest.roots
@@ -61,8 +61,8 @@ def test_root_weights_reorder_components_without_changing_roots():
 def test_collapse_and_reveal_follow_tree_parentage_across_original_directions():
     nodes = [1, 2, 3, 4, 5]
     edges = [(2, 1), (2, 3), (3, 4), (1, 5)]
-    expanded = calculate_visible_graph(nodes, edges, set())
-    collapsed = calculate_visible_graph(nodes, edges, {1, 2, 3, 4, 99})
+    expanded = calculate_mind_map_projection(nodes, edges, set())
+    collapsed = calculate_mind_map_projection(nodes, edges, {1, 2, 3, 4, 99})
 
     assert expanded.forest == collapsed.forest
     assert collapsed.nodes == (1,)
@@ -83,14 +83,14 @@ def test_omissions_survive_collapse_but_are_recomputed_after_a_graph_change():
     nodes = [1, 2, 3]
     edges = [(1, 2), (2, 3), (1, 3)]
 
-    hidden = calculate_visible_graph(nodes, edges, {2})
+    hidden = calculate_mind_map_projection(nodes, edges, {2})
     assert hidden.nodes == (1, 2)
     assert hidden.edges == ((1, 2),)
     assert hidden.omitted_edges == ((1, 3),)
     assert hidden.omitted_node_ids == {1, 3}
     assert calculate_reveal_plan(hidden, 3) == (2,)
 
-    changed = calculate_visible_graph(nodes, [(1, 2), (1, 3)], {2})
+    changed = calculate_mind_map_projection(nodes, [(1, 2), (1, 3)], {2})
     assert changed.nodes == (1, 2, 3)
     assert changed.omitted_edges == ()
     assert changed.omitted_node_ids == set()
@@ -99,7 +99,7 @@ def test_omissions_survive_collapse_but_are_recomputed_after_a_graph_change():
 
 
 def test_cycles_reciprocal_edges_and_self_loops_are_valid_stored_connections():
-    graph = calculate_visible_graph(
+    graph = calculate_mind_map_projection(
         [3, 1, 2], [(3, 1), (2, 1), (1, 2), (2, 3), (2, 2)], set()
     )
     assert graph.nodes == (1, 2, 3)
@@ -109,7 +109,7 @@ def test_cycles_reciprocal_edges_and_self_loops_are_valid_stored_connections():
 
 
 def test_empty_graph():
-    graph = calculate_visible_graph([], [], {10})
+    graph = calculate_mind_map_projection([], [], {10})
     assert graph.nodes == graph.edges == graph.forest.roots == ()
     assert graph.forest.children == {}
     assert graph.omitted_node_ids == set()
@@ -126,4 +126,4 @@ def test_empty_graph():
 )
 def test_rejects_malformed_input(nodes, edges, collapsed):
     with pytest.raises(ValueError):
-        calculate_visible_graph(nodes, edges, collapsed)
+        calculate_mind_map_projection(nodes, edges, collapsed)

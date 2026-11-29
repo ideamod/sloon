@@ -1,6 +1,6 @@
 from typing import Protocol
 
-from systems.logical_layout.spec.schema import LogicalLayout
+from systems.mind_map.logical_layout.spec.schema import MindMapLogicalLayout
 from .schema import Geometry, Size, Rect
 
 
@@ -19,7 +19,7 @@ class GeometryAPI(Protocol):
 
 
 def calculate_geometry(
-    layout: LogicalLayout,
+    layout: MindMapLogicalLayout,
     sizes: dict[int, Size],
     column_gap: int = 4,
     row_gap: int = 0,
@@ -30,7 +30,7 @@ def calculate_geometry(
 
     Rules:
         - Translate the explicit node positions, occupied global columns,
-          component order, and component row counts supplied by LogicalLayout.
+          component order, and component row counts supplied by MindMapLogicalLayout.
         - All coordinates and dimensions are non-negative integers.
         - Every node must have a Size with positive width and height.
         - Reject missing or extra node sizes.
@@ -60,7 +60,7 @@ def calculate_geometry(
           height=0.
 
     Validation:
-        - The layout must be a LogicalLayout snapshot. Logical Layout validates
+        - The layout must be a MindMapLogicalLayout snapshot. Mind Map Logical Layout validates
           node placement and component structure when constructing the snapshot.
         - Gaps must be non-negative integers.
         - node_width must be an integer of at least 3.

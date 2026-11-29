@@ -188,7 +188,7 @@ class ControlAPI(Protocol):
         without modifying state when it is already visible.
 
         Project active graph membership and read collapsed state, then
-        ask Visible Graph for the collapsed display-tree ancestors before
+        ask Mind Map Projection for the collapsed display-tree ancestors before
         changing persistence. Expand only IDs in that plan using
         ``GraphUIAPI.set_node_collapsed(id,
         False)``. Preserve unrelated collapsed nodes.
@@ -232,8 +232,8 @@ class ControlAPI(Protocol):
     def move(self, direction: Direction) -> int | None:
         """Move selection using the current logical layout.
 
-        Recalculate Visible Graph from current graph and collapsed state, then
-        calculate Logical Layout from that visible projection.
+        Recalculate Mind Map Projection from current graph and collapsed state, then
+        calculate Mind Map Logical Layout from that visible projection.
 
         If no visible graph node is selected, select and return the first
         display root.
@@ -615,9 +615,9 @@ def open_control(
 
     Control does not own the dependencies or their connections.
 
-    Selection validation and directional movement use Visible Graph as the
+    Selection validation and directional movement use Mind Map Projection as the
     single source of visible nodes and edges. Directional movement recalculates
-    Logical Layout from that projection.
+    Mind Map Logical Layout from that projection.
 
     Control does not render nodes, calculate physical
     geometry, or route edges.
