@@ -289,6 +289,8 @@ class ControlApp(App[None]):
         if mode == "select":
             if match is not None:
                 node_id = int(match.group(1))
+                select = self._control.select_node
+                failure = f"Node {node_id} does not exist in the active graph"
             elif (
                 self._active_search_index is not None
                 and self._active_search_index < len(self._search_results)
@@ -296,14 +298,16 @@ class ControlApp(App[None]):
                 node_id = self._search_results[
                     self._active_search_index
                 ].node_id
+                select = self._control.select_search_result
+                failure = f"Cannot navigate to node {node_id}"
             else:
                 self._show_status("No matching nodes")
                 return
             self._close_command()
-            if self._control.select_node(node_id):
+            if select(node_id):
                 self._show_selection(node_id)
             else:
-                self._show_status(f"Node {node_id} does not exist in the active graph")
+                self._show_status(failure)
             return
 
         self._close_command()

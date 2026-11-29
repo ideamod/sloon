@@ -217,8 +217,8 @@ class ControlAPI(Protocol):
         ``str.casefold``. Return an empty tuple for an empty or whitespace-only
         query rather than matching every node.
 
-        Search the active graph's nodes in Graph order, including nodes hidden
-        by collapse. Read properties only through
+        Search all workspace nodes in Graph order, including those in nested
+        containers and those hidden by collapse. Read properties only through
         ``Nodes``. Nodes without properties, properties with an
         empty title, and nodes deleted before their property set can be read are
         skipped. Preserve duplicate titles as distinct results.
@@ -226,6 +226,22 @@ class ControlAPI(Protocol):
         Each result contains the title exactly as stored plus its node ID,
         property set type, and status. Do not modify Graph, Graph UI, collapse or
         selection state, Nodes, or node execution state.
+        """
+        ...
+
+    def select_search_result(self, node_id: int) -> bool:
+        """Reveal and select a title search result anywhere in the workspace.
+
+        Look up the node's current immediate container through Nodes. Switch
+        to that container, or to root when the membership is missing or empty.
+        Use Mind Map Projection to expand the target's collapsed ancestors in
+        the destination graph. Preserve all unrelated collapse state. Persist
+        the active container and selection through Graph UI so Visualization
+        can display and scroll to the result.
+
+        Return False without changing state for an invalid ID, missing node,
+        or invalid container ancestry. Plan the reveal before updating Graph
+        UI. Leave stored graph data intact.
         """
         ...
 

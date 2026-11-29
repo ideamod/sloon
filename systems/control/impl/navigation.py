@@ -89,15 +89,23 @@ class _Control:
     def reveal_node(self, node_id: int) -> bool:
         if type(node_id) is not int or not self._nodes.node_exists(node_id):
             return False
-        nodes, edges, _ = self._active_graph()
-        if node_id not in nodes:
-            return False
-        plan = calculate_reveal_plan(self._projection(nodes, edges), node_id)
+        plan = self._reveal_plan(node_id)
         if plan is None:
             return False
+        self._expand_reveal_plan(plan)
+        return True
+
+    def _reveal_plan(
+        self, node_id: int, *, container_id: str | None = None,
+    ) -> tuple[int, ...] | None:
+        nodes, edges, _ = self._active_graph(container_id)
+        if node_id not in nodes:
+            return None
+        return calculate_reveal_plan(self._projection(nodes, edges), node_id)
+
+    def _expand_reveal_plan(self, plan: tuple[int, ...]) -> None:
         for collapsed_node_id in plan:
             self._graph_ui.set_node_collapsed(collapsed_node_id, False)
-        return True
 
     def get_selected_info(self) -> NodeInfo | None:
         selected = self._existing_selection()
@@ -116,20 +124,15 @@ class _Control:
         if not needle:
             return ()
 
-        active_id = self._graph_ui.get_active_container_id()
-        if active_id:
-            _, _, active_id = self._active_graph()
         results: list[TitleSearchResult] = []
         for node_id in self._nodes.list_nodes():
             try:
                 properties = self._nodes.get_many(
-                    [node_id], ["title", "type", "status", "container_id"]
+                    [node_id], ["title", "type", "status"]
                 )[node_id]
             except ValueError:
                 # The graph may change between listing nodes and reading an
                 # assignment. A deleted node is no longer a search result.
-                continue
-            if properties.get("container_id", "") != active_id:
                 continue
             properties = _effective_properties(properties)
             if not properties["title"] or needle not in properties["title"].casefold():
@@ -143,6 +146,22 @@ class _Control:
                 )
             )
         return tuple(results)
+
+    def select_search_result(self, node_id: int) -> bool:
+        if type(node_id) is not int or node_id <= 0:
+            return False
+        with self._nodes.transaction():
+            if not self._nodes.node_exists(node_id):
+                return False
+            container_id = self._nodes.get(node_id, "container_id", "")
+            plan = self._reveal_plan(node_id, container_id=container_id)
+            if plan is None:
+                return False
+            if container_id != self._graph_ui.get_active_container_id():
+                self._graph_ui.set_active_container_id(container_id)
+            self._expand_reveal_plan(plan)
+            self._graph_ui.select_node(node_id)
+        return True
 
     def move(self, direction: Direction) -> int | None:
         members, edges, _ = self._active_graph()
@@ -490,13 +509,15 @@ class _Control:
         )
         return True
 
-    def _active_graph(self) -> tuple[list[int], list[tuple[int, int]], str]:
+    def _active_graph(self, container_id: str | None = None) -> tuple[list[int], list[tuple[int, int]], str]:
         nodes = self._nodes.list_nodes()
+        if container_id is None:
+            container_id = self._graph_ui.get_active_container_id()
         return filter_container_graph(
             nodes,
             self._nodes.list_edges(),
             self._nodes.get_many(nodes, ["type", "container_id"]),
-            self._graph_ui.get_active_container_id(),
+            container_id,
         )
 
     def _projection(self, nodes: list[int], edges: list[tuple[int, int]]) -> MindMapProjection:

@@ -737,12 +737,12 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Control Center  #2  text  ● progress", content)
         self.assertIn("Remote Control  #7  cmd  ● success", content)
         self.assertEqual(selected_display, "none")
-        control.select_node.assert_not_called()
+        control.select_search_result.assert_not_called()
 
     async def test_search_navigation_selects_active_result(self) -> None:
         control = Mock()
         control.get_selected_info.return_value = None
-        control.select_node.return_value = True
+        control.select_search_result.return_value = True
         control.search_titles.return_value = (
             TitleSearchResult(2, "First", "text", "none"),
             TitleSearchResult(7, "Second", "cmd", "warning"),
@@ -754,7 +754,7 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await pilot.press("enter")
 
-        control.select_node.assert_called_once_with(7)
+        control.select_search_result.assert_called_once_with(7)
 
     async def test_search_cancel_restores_information_without_selecting(
         self,
@@ -776,7 +776,7 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
             selected_display = selected.styles.display
             selected_content = str(selected.render())
 
-        control.select_node.assert_not_called()
+        control.select_search_result.assert_not_called()
         self.assertEqual(search_display, "none")
         self.assertEqual(selected_display, "block")
         self.assertIn("SELECTED NODE  #4", selected_content)
@@ -788,7 +788,7 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
         last = TitleSearchResult(4, "Absent", "text", "none")
         control = Mock()
         control.get_selected_info.return_value = None
-        control.select_node.return_value = True
+        control.select_search_result.return_value = True
         control.search_titles.side_effect = lambda query: {
             "a": (first, other, retained, last),
             "ab": (first, other, retained, last),
@@ -799,7 +799,7 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test() as pilot:
             await pilot.press("/", "a", "b", "down", "down", "s", "enter")
 
-        control.select_node.assert_called_once_with(retained.node_id)
+        control.select_search_result.assert_called_once_with(retained.node_id)
 
     async def test_empty_numeric_and_no_match_search_presentations(self) -> None:
         control = Mock()
@@ -845,15 +845,15 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
         control.search_titles.return_value = (
             TitleSearchResult(8, "Deleted", "text", "none"),
         )
-        control.select_node.return_value = False
+        control.select_search_result.return_value = False
         app = ControlApp(control)
 
         async with app.run_test() as pilot:
             await pilot.press("/", "d", "enter")
             status = str(app.query_one("#status", Static).render())
 
-        control.select_node.assert_called_once_with(8)
-        self.assertEqual(status, "Node 8 does not exist in the active graph")
+        control.select_search_result.assert_called_once_with(8)
+        self.assertEqual(status, "Cannot navigate to node 8")
 
     async def test_long_search_results_scroll_in_narrow_terminal(self) -> None:
         control = Mock()
@@ -880,7 +880,7 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
             ).scroll_y
             await pilot.press("enter")
 
-        control.select_node.assert_called_once_with(21)
+        control.select_search_result.assert_called_once_with(21)
         self.assertIn("30 matches", content)
         self.assertIn("Long result title 21", content)
         self.assertGreater(scroll_y, 0)

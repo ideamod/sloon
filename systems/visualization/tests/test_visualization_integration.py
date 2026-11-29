@@ -62,17 +62,21 @@ def test_weight_change_recalculates_vertical_placement(start_viewer, tmp_path):
         assert graph_ui.get_selected_node() is None
 
 
-def test_revealed_selection_relayouts_and_scrolls_into_view(start_viewer, tmp_path):
+def test_cross_container_search_result_is_revealed_and_scrolled_into_view(start_viewer, tmp_path):
     with closing(open_database(tmp_path / "reveal.db")) as connection:
         nodes = Nodes(connection)
         graph_ui = open_graph_ui(connection)
         graph_ui.set_show_node_ids(False)
-        chain = [nodes.create_node(title=f"Step {index}") for index in range(10)]
+        container = nodes.create_node(type="container", title="Steps")
+        chain = [
+            nodes.create_node(title=f"Step {index}", container_id=str(container))
+            for index in range(10)
+        ]
         for source, target in zip(chain, chain[1:]):
             nodes.connect(source, target)
         graph_ui.set_node_collapsed(chain[0], True)
         graph_ui.set_node_collapsed(chain[4], True)
-        graph_ui.select_node(chain[0])
+        graph_ui.select_node(container)
         app = start_viewer(nodes, graph_ui)
         control = open_control(nodes, graph_ui, resolve_node_type, workspace_path=tmp_path)
 
@@ -81,7 +85,7 @@ def test_revealed_selection_relayouts_and_scrolls_into_view(start_viewer, tmp_pa
                 canvas = app.query_one(_GraphCanvas)
                 viewport = app.query_one("#graph-viewport", ScrollableContainer)
                 assert "Step 9" not in canvas.render().plain
-                assert control.select_node(chain[-1])
+                assert control.select_search_result(chain[-1])
                 await pilot.pause(0.25)
 
                 rows = canvas.render().plain.splitlines()

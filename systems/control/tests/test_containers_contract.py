@@ -64,12 +64,56 @@ def test_nested_navigation_and_selection_are_scoped_to_the_active_graph(graph):
     assert ui.get_active_container_id() == str(inner)
     assert control.move(Direction.RIGHT) == leaf
     assert not control.select_node(outside)
-    assert [result.node_id for result in control.search_titles("match")] == [leaf]
+    assert [result.node_id for result in control.search_titles("match")] == [leaf, outside]
     assert control.leave_container()
     assert ui.get_active_container_id() == str(outer)
     assert ui.get_selected_node() == inner
     assert control.leave_container()
     assert ui.get_selected_node() == outer
+
+
+def test_search_navigation_crosses_containers_and_returns_to_root(graph):
+    nodes, ui, control = graph
+    outer = nodes.create_node(type="container")
+    inner = nodes.create_node(type="container", container_id=str(outer))
+    other = nodes.create_node(type="container")
+    blocker = nodes.create_node(container_id=str(inner))
+    nested_result = nodes.create_node(container_id=str(inner), title="Match nested")
+    other_result = nodes.create_node(container_id=str(other), title="Match other")
+    root_result = nodes.create_node(title="Match root")
+    nodes.connect(nested_result, blocker)
+    ui.set_node_collapsed(blocker, True)
+    ui.set_node_collapsed(outer, True)
+    before = {node: nodes.get_all(node) for node in nodes.list_nodes()}
+
+    async def exercise():
+        app = ControlApp(control)
+        async with app.run_test() as pilot:
+            await pilot.press("/", *"match")
+            assert [result.node_id for result in control.search_titles("match")] == [
+                nested_result, other_result, root_result,
+            ]
+            assert ui.get_active_container_id() == ""
+            assert ui.get_selected_node() is None
+            assert ui.get_collapsed_node_ids() == {outer, blocker}
+
+            await pilot.press("enter")
+            assert ui.get_active_container_id() == str(inner)
+            assert ui.get_selected_node() == nested_result
+            assert ui.get_collapsed_node_ids() == {outer}
+
+            await pilot.press("/", *"match", "down", "enter")
+            assert ui.get_active_container_id() == str(other)
+            assert ui.get_selected_node() == other_result
+
+            await pilot.press("/", *"match", "down", "down", "enter")
+            assert ui.get_active_container_id() == ""
+            assert ui.get_selected_node() == root_result
+            assert ui.get_collapsed_node_ids() == {outer}
+
+    asyncio.run(exercise())
+    assert {node: nodes.get_all(node) for node in nodes.list_nodes()} == before
+    assert nodes.list_edges() == [(nested_result, blocker)]
 
 
 def test_leaving_reveals_exited_container_if_parent_graph_changed(graph):
@@ -220,9 +264,10 @@ def test_deep_containment_has_no_recursive_call_limit(graph):
         parent = outermost
         for _ in range(1100):
             parent = nodes.create_node(type="container", container_id=str(parent))
-        leaf = nodes.create_node(container_id=str(parent))
-    ui.set_active_container_id(str(parent))
-    assert control.select_node(leaf)
+        leaf = nodes.create_node(container_id=str(parent), title="Deep match")
+    assert [result.node_id for result in control.search_titles("deep")] == [leaf]
+    assert control.select_search_result(leaf)
+    assert ui.get_active_container_id() == str(parent)
     assert control.leave_container()
     assert ui.get_selected_node() == parent
     ui.set_active_container_id("")
@@ -250,3 +295,11 @@ def test_malformed_membership_does_not_rewrite_or_delete_nodes(graph):
         assert ui.get_active_container_id() == ""
         assert ui.get_selected_node() is None
     assert {node_id: nodes.get_all(node_id) for node_id in nodes.list_nodes()} == before
+
+    ui.select_node(root)
+    ui.set_node_collapsed(orphan, True)
+    assert not control.select_search_result(orphan)
+    assert not control.select_search_result(nested)
+    assert ui.get_active_container_id() == ""
+    assert ui.get_selected_node() == root
+    assert ui.get_collapsed_node_ids() == {orphan}
