@@ -180,13 +180,47 @@ produces ``tilde``. Any other count produces ``tilde_error``.
 Resolve on each render. Rendering never writes graph data or caches a
 resolved ID. Execution has no effect.
 
+Agent input uses the same reference lookup. A missing or ambiguous reference
+returns the empty string. A unique reference produces these three lines::
+
+    External node:
+    Tag: <expected tag>
+    Node ID: <resolved node ID>
+
+Resolve the target's current type through the Node Type resolver and use its
+agent input with the same workspace and Nodes API. Append non-empty input
+after a blank line. Include the three header lines even when the target has
+no input to provide. Follow built-in External Node chains until a reference
+is invalid or the chain revisits an External Node. At a revisit, stop and
+retain the headers already collected.
+
+Prompt Builder
+--------------
+The built-in ``prompt_builder`` uses the stored title and a solid border.
+Execution has no effect. Its ``get_agent_input`` starts with the fixed Sloon
+context identifying the node and absolute workspace path, describing graph
+structure, internal and external inputs, and CLI interaction. It includes
+the instruction to run ``sloon skill readwrite`` as text for the agent.
+
+Read the node's direct incoming connections through Nodes. Order the inputs
+by descending integer weight, then ascending node ID. Interpret textual
+weights with Python's int conversion, using zero for missing or invalid values.
+
+Resolve each input's current type through Node Types, using Void when the
+type property is absent. Call ``get_agent_input`` with the input's node ID
+and the original workspace path and Nodes API. Skip empty strings. Preserve
+every other result verbatim, including whitespace. Join the standard context
+and input strings with two newline characters. Prompt construction performs
+no graph writes, CLI invocations, rendering, or node execution.
+
 Built-in Agent Input
 --------------------
 Void and Text return the stored ``note``. File and Link return ``param`` and
 ``note`` in that order, separated by one newline when both are non-empty.
 Missing properties count as empty strings. Return property text as stored,
-with no titles, IDs, labels, or other metadata. All other built-in types return
-the empty string. Copy and External Node do not resolve or delegate agent input.
+with no titles, IDs, labels, or other metadata. External Node and Prompt
+Builder supply the agent input described above. All remaining built-in
+types, including Copy, return the empty string.
 
 Testing Contract
 ----------------

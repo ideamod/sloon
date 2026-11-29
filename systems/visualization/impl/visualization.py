@@ -187,7 +187,11 @@ def _read_presentations(
         properties = _read_properties(nodes, node_id)
         title = _TITLE_CONTROLS.sub("", properties.get("title", ""))
         status = properties.get("status", "none")
-        node_type = node_type_resolver(properties.get("type", "void"))
+        type_name = properties.get("type", "void")
+        try:
+            node_type = node_type_resolver(type_name)
+        except TypeError as error:
+            raise ValueError(f"unable to resolve node type {type_name!r}: {error}") from error
         try:
             presentation = node_type.render(
                 NodeContext(

@@ -200,7 +200,7 @@ def test_builtin_agent_input_returns_only_requested_properties(context, identifi
 
 @pytest.mark.parametrize(
     "identifier",
-    ["agent", "cmd", "cmd-terminal", "container", "copy", "external_node", "sloon-link-tmux"],
+    ["agent", "cmd", "cmd-terminal", "container", "copy", "sloon-link-tmux"],
 )
 def test_other_builtins_provide_no_agent_input_or_read_node_data(tmp_path, identifier):
     nodes = Mock(spec=Nodes)
@@ -263,7 +263,9 @@ def test_external_node_resolves_distinct_container_neighbors_by_exact_tag(contex
     nodes = context.nodes
     container = nodes.create_node(type="container")
     tag = " α,b "
-    target = nodes.create_node(tags=tag, title="Target title")
+    target = nodes.create_node(
+        type="link", tags=tag, title="Target title", param="https://example.com", note="Keep whitespace ",
+    )
     nonmatching = nodes.create_node(tags=tag.strip())
     nodes.connect(container, nonmatching)
     if direction in ("incoming", "both"):
@@ -280,6 +282,9 @@ def test_external_node_resolves_distinct_container_neighbors_by_exact_tag(contex
     edges = nodes.list_edges()
 
     assert renderer.render(context) == NodeRender(f"tag:{tag}", "tilde", override_title=True)
+    assert renderer.get_agent_input(context) == (
+        f"External node:\nTag: {tag}\nNode ID: {target}\n\nhttps://example.com\nKeep whitespace "
+    )
     assert renderer.execute(context) is None
     assert {node: nodes.get_all(node) for node in nodes.list_nodes()} == before
     assert nodes.list_edges() == edges
@@ -301,16 +306,49 @@ def test_external_node_recomputes_missing_and_ambiguous_references_in_nested_con
     valid = NodeRender("tag:match", "tilde", override_title=True)
 
     assert renderer.render(context) == error  # No container.
+    assert renderer.get_agent_input(context) == ""
     nodes.set(context.node_id, "container_id", str(inner))
     assert renderer.render(context) == error  # Wrong case and unrelated neighbors.
+    assert renderer.get_agent_input(context) == ""
     nodes.set(first, "tags", "match")
     assert renderer.render(context) == valid
+    assert renderer.get_agent_input(context) == f"External node:\nTag: match\nNode ID: {first}"
     nodes.connect(second, inner)
     assert renderer.render(context) == error  # Two distinct matches.
+    assert renderer.get_agent_input(context) == ""
     nodes.disconnect(inner, first)
     assert renderer.render(context) == valid
+    assert renderer.get_agent_input(context) == f"External node:\nTag: match\nNode ID: {second}"
     nodes.delete_property(second, "tags")
     assert renderer.render(context) == error
+    assert renderer.get_agent_input(context) == ""
+
+
+def test_external_node_agent_input_terminates_cycles_and_uses_current_target_type(context, user_type_packages):
+    user_type_packages("custom", CUSTOM_TYPE)
+    nodes = context.nodes
+    first_container = nodes.create_node(type="container")
+    second_container = nodes.create_node(type="container")
+    first = context.node_id
+    for key, value in {
+        "type": "external_node", "container_id": str(first_container),
+        "param": "second", "tags": "first", "note": "Ignored source note",
+    }.items():
+        nodes.set(first, key, value)
+    second = nodes.create_node(
+        type="external_node", container_id=str(second_container),
+        param="first", tags="second", note="Delegated custom note",
+    )
+    nodes.connect(first_container, second)
+    nodes.connect(first, second_container)
+    renderer = resolve_node_type("external_node")
+    header = f"External node:\nTag: second\nNode ID: {second}"
+
+    assert renderer.get_agent_input(context) == (
+        f"{header}\n\nExternal node:\nTag: first\nNode ID: {first}"
+    )
+    nodes.set(second, "type", "Custom")
+    assert renderer.get_agent_input(context) == f"{header}\n\nDELEGATED CUSTOM NOTE"
 
 
 def test_external_node_execution_never_uses_the_context(tmp_path):

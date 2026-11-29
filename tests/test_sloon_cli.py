@@ -601,6 +601,41 @@ def test_application_entry_points_receive_composed_consumers_and_close_storage(
         captured["nodes"].list_nodes()
 
 
+def test_visualization_launcher_reports_invalid_installed_node_type(
+    tmp_path: Path, isolated_home: Path,
+) -> None:
+    package = isolated_home / ".sloon" / "types" / "legacy"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(textwrap.dedent("""\
+        class Legacy:
+            type = "legacy"
+
+            def render(self, context):
+                raise AssertionError("Legacy isn't used by this workspace")
+
+            def execute(self, context):
+                pass
+
+        node_type = Legacy()
+    """), encoding="utf-8")
+    assert run_cli(tmp_path, "init", "home").returncode == 0
+    assert run_cli(tmp_path, "--workspace", "home.sloon", "node", "create", "--type", "text").returncode == 0
+
+    result = subprocess.run(
+        [str(ROOT / "sloon"), "--workspace", "home.sloon", "visualize"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=5,
+    )
+
+    assert result.returncode == 2
+    assert json.loads(result.stderr)["error"] == (
+        "unable to resolve node type 'text': "
+        "node type 'legacy' does not implement get_agent_input(context)"
+    )
+
+
 def test_interactive_apps_render_and_execute_external_node_in_selected_workspace(
     tmp_path: Path,
     isolated_home: Path,

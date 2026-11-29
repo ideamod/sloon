@@ -65,7 +65,7 @@ class ControlApp(App[None]):
     #status.status-success { color: $success; }
     #status.status-warning { color: $warning; }
     #status.status-error { color: $error; }
-    #selected-node-info, #search-results-scroll {
+    #selected-node-scroll, #search-results-scroll {
         height: 1fr;
         overflow-y: auto;
     }
@@ -89,11 +89,12 @@ class ControlApp(App[None]):
             markup=False,
         )
         yield Static("─", id="status-separator", markup=False)
-        yield Static(
-            self._format_selected_node(None, 1),
-            id="selected-node-info",
-            markup=False,
-        )
+        with VerticalScroll(id="selected-node-scroll", can_focus=False):
+            yield Static(
+                self._format_selected_node(None, 1),
+                id="selected-node-info",
+                markup=False,
+            )
         with VerticalScroll(id="search-results-scroll", can_focus=False):
             yield Static(id="search-results", markup=False)
         yield Input(placeholder="node ID", id="node-command", disabled=True)
@@ -115,7 +116,8 @@ class ControlApp(App[None]):
             rule.update(Text(separator, style="dim"))
         content = self._format_selected_node(info, separator_width)
         for panel in self.query("#selected-node-info"):
-            panel.update(content)
+            if panel.content != content:
+                panel.update(content)
 
     @staticmethod
     def _format_selected_node(
@@ -185,6 +187,12 @@ class ControlApp(App[None]):
         content.append("\nTAGS", style="bold dim")
         content.append("\n")
         content.append(tags or "—", style=None if tags else "dim")
+        if info.agent_input:
+            content.append("\n")
+            content.append(separator, style="dim")
+            content.append("\nAgent Input", style="bold dim")
+            content.append("\n")
+            content.append(info.agent_input)
         return content
 
     def action_move_left(self) -> None:
@@ -208,7 +216,7 @@ class ControlApp(App[None]):
         self._open_command(
             "command",
             "type <value> | title [value] | status <value> | note | "
-            "tags | weight | h_weight | param [value] | color [value] | delete (d) | connect <id> | "
+            "tags | agent_input | weight | h_weight | param [value] | color [value] | delete (d) | connect <id> | "
             "disconnect [id] | w<cells> | h<rows> | id",
         )
 
@@ -369,7 +377,7 @@ class ControlApp(App[None]):
                     self._show_status(f"Cannot connect node {target_id}")
 
     def _show_search_panel(self) -> None:
-        self.query_one("#selected-node-info", Static).styles.display = "none"
+        self.query_one("#selected-node-scroll", VerticalScroll).styles.display = "none"
         self.query_one("#search-results-scroll").styles.display = "block"
 
     def _update_search(self, query: str) -> None:
@@ -541,6 +549,10 @@ class ControlApp(App[None]):
             self._edit_selected_note()
             return
 
+        if value == "agent_input":
+            self._edit_selected_text("agent_input")
+            return
+
         if value == "tags":
             info = self._control.get_selected_info()
             if info is None:
@@ -676,10 +688,15 @@ class ControlApp(App[None]):
             self._show_status("No existing node is selected")
             return
 
-        original_text = (
-            str(info.properties[field])
-        )
-        label = "Note" if field == "note" else "Parameter"
+        read_only = field == "agent_input"
+        if read_only:
+            original_text = info.agent_input
+            if original_text is None:
+                self._show_status("Could not compute Agent Input")
+                return
+        else:
+            original_text = str(info.properties[field])
+        label = {"note": "Note", "param": "Parameter", "agent_input": "Agent Input"}[field]
         temporary_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -692,8 +709,9 @@ class ControlApp(App[None]):
 
             try:
                 with self.suspend():
+                    command = ["vim", "-R"] if read_only else ["vim"]
                     result = subprocess.run(
-                        ["vim", str(temporary_path)],
+                        [*command, str(temporary_path)],
                         check=False,
                     )
             except Exception as error:
@@ -704,6 +722,10 @@ class ControlApp(App[None]):
                 self._show_status(
                     f"Vim exited with status {result.returncode}"
                 )
+                return
+
+            if read_only:
+                self._show_status("Agent Input viewed")
                 return
 
             try:
@@ -719,7 +741,8 @@ class ControlApp(App[None]):
             else:
                 self._show_status("No existing node is selected")
         except OSError as error:
-            self._show_status(f"Could not edit {field}: {error}")
+            action = "view Agent Input" if read_only else f"edit {field}"
+            self._show_status(f"Could not {action}: {error}")
         finally:
             if temporary_path is not None:
                 try:
@@ -843,7 +866,7 @@ class ControlApp(App[None]):
         self._active_search_index = None
         self._search_query = ""
         self.query_one("#search-results-scroll").styles.display = "none"
-        self.query_one("#selected-node-info", Static).styles.display = "block"
+        self.query_one("#selected-node-scroll", VerticalScroll).styles.display = "block"
         self.screen.set_focus(None)
 
 

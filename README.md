@@ -63,6 +63,15 @@ components and branches.
 | Up Arrow / Down Arrow | Increase / decrease `weight` by 1 |
 | `h` / `j` / `k` / `l` | Move selection left / down / up / right |
 
+The selected-node panel shows nonempty **Agent Input** after Tags. It updates
+automatically as the selection or its input data changes. Scroll the panel to
+read longer text.
+
+| Control command | Action |
+| --- | --- |
+| `:agent_input` | View the selected node's current full Agent Input in read-only Vim |
+| `:note` | Edit the selected node's stored note in Vim |
+
 ## CLI and agent integration
 
 To see available command-line options:
@@ -112,6 +121,11 @@ The border is bold red when there is no container or the reference has zero
 or multiple matches.
 Edits to tags and connections take effect automatically. Executing an
 `external_node` has no effect.
+
+For agent input, a unique match supplies an `External node:` header with the
+expected tag and resolved node ID, followed by any text from the target's
+`get_agent_input()`. Unresolved or ambiguous references supply no text.
+External node chains stop when they revisit a node.
 
 ### Custom Node Types
 
