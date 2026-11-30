@@ -224,6 +224,20 @@ every other result verbatim, including whitespace. Join the standard context
 and input strings with two newline characters. Prompt construction performs
 no graph writes, CLI invocations, rendering, or node execution.
 
+Cmd Session
+-----------
+The built-in ``cmd-session`` renders the current stored ``title`` with a solid
+border and uses an empty title when the property is absent. Rendering is
+read-only. The optional ``note`` is available for user notes. Agent input is
+always empty.
+
+On execution, read the current ``param`` and parse it with ``shlex.split()``.
+Raise a descriptive ``ValueError`` for an empty command or a parsing error.
+Pass the current workspace path, node ID, parsed argv, and the parent
+directory of the workspace path to ``systems.sessions.execute()``. Sessions
+owns launch, window persistence, and switching. Execution propagates
+Sessions errors and performs no shell invocation or node writes.
+
 Built-in Agent Input
 --------------------
 Void and Text return the stored ``note``. File and Link return ``param`` and

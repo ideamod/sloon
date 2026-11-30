@@ -1,7 +1,7 @@
 """Contract tests for the public resolver and built-in node types."""
 
 from contextlib import closing
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 import sqlite3
 import sys
@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from systems import sessions
 from systems.node_types import NodeContext, NodePresentationError, NodeRender, resolve_node_type
 from systems.nodes import Nodes
 
@@ -44,7 +45,7 @@ def test_node_render_is_immutable_and_defaults_to_solid():
 
 @pytest.mark.parametrize(
     "identifier",
-    ["void", "text", "file", "link", "agent", "copy", "external_node"],
+    ["void", "text", "file", "link", "agent", "copy", "external_node", "cmd-session"],
 )
 def test_resolver_automatically_discovers_builtin_identifiers(identifier: str) -> None:
     assert resolve_node_type(identifier).type == identifier
@@ -200,7 +201,7 @@ def test_builtin_agent_input_returns_only_requested_properties(context, identifi
 
 @pytest.mark.parametrize(
     "identifier",
-    ["agent", "cmd", "cmd-terminal", "container", "copy", "sloon-link-tmux"],
+    ["agent", "cmd", "cmd-session", "cmd-terminal", "container", "copy", "sloon-link-tmux"],
 )
 def test_other_builtins_provide_no_agent_input_or_read_node_data(tmp_path, identifier):
     nodes = Mock(spec=Nodes)
@@ -235,6 +236,82 @@ def test_text_renders_current_title_without_mutating_nodes(context):
         assert nodes.get_all(context.node_id) == {"param": "Ignored", "title": title}
         assert nodes.list_nodes() == [context.node_id]
         assert nodes.list_edges() == []
+
+
+def test_cmd_session_renders_current_title_without_mutating_nodes(context):
+    node_type = resolve_node_type("cmd-session")
+    nodes = context.nodes
+    nodes.set(context.node_id, "param", "printf test")
+    nodes.set(context.node_id, "note", "User notes")
+    assert node_type.render(context) == NodeRender("")
+
+    for title in ("Run command", "Updated"):
+        nodes.set(context.node_id, "title", title)
+        stored = nodes.get_all(context.node_id)
+        assert node_type.render(context) == NodeRender(title, "solid")
+        assert nodes.get_all(context.node_id) == stored
+
+
+def test_cmd_session_delegates_current_argv_and_workspace_parent(context, tmp_path, monkeypatch):
+    workspace = tmp_path / "nested" / "work.sloon"
+    context = replace(context, workspace_path=workspace)
+    node_type = resolve_node_type("cmd-session")
+    launch = Mock(return_value=None)
+    monkeypatch.setattr(sessions, "execute", launch)
+
+    for param, argv in (
+        (r'''printf '%s\n' "two words" '' escaped\ space $HOME ; | > *.txt''',
+         ["printf", r"%s\n", "two words", "", "escaped space", "$HOME", ";", "|", ">", "*.txt"]),
+        ("pwd", ["pwd"]),
+    ):
+        context.nodes.set(context.node_id, "param", param)
+        stored = context.nodes.get_all(context.node_id)
+        assert node_type.execute(context) is None
+        launch.assert_called_once_with(
+            workspace_path=workspace, node_id=context.node_id, command=argv, cwd=workspace.parent,
+        )
+        assert context.nodes.get_all(context.node_id) == stored
+        launch.reset_mock()
+
+
+@pytest.mark.parametrize(
+    ("param", "message"),
+    [
+        (None, "Empty cmd-session command"),
+        ("", "Empty cmd-session command"),
+        (" \t\n", "Empty cmd-session command"),
+        ("'' arg", "Empty cmd-session command"),
+        ('printf "unterminated', "No closing quotation"),
+        ("printf trailing\\", "No escaped character"),
+    ],
+)
+def test_cmd_session_rejects_invalid_commands_before_delegating(context, monkeypatch, param, message):
+    node_type = resolve_node_type("cmd-session")
+    launch = Mock()
+    monkeypatch.setattr(sessions, "execute", launch)
+    if param is not None:
+        context.nodes.set(context.node_id, "param", param)
+    stored = context.nodes.get_all(context.node_id)
+
+    with pytest.raises(ValueError, match=message):
+        node_type.execute(context)
+
+    launch.assert_not_called()
+    assert context.nodes.get_all(context.node_id) == stored
+
+
+def test_cmd_session_propagates_sessions_errors(context, monkeypatch):
+    node_type = resolve_node_type("cmd-session")
+    error = RuntimeError("Sessions requires a calling tmux pane")
+    monkeypatch.setattr(sessions, "execute", Mock(side_effect=error))
+    context.nodes.set(context.node_id, "param", "pwd")
+    stored = context.nodes.get_all(context.node_id)
+
+    with pytest.raises(RuntimeError) as raised:
+        node_type.execute(context)
+
+    assert raised.value is error
+    assert context.nodes.get_all(context.node_id) == stored
 
 
 def test_copy_inherits_current_target_title_without_copying_edges(context):
