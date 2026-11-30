@@ -208,10 +208,8 @@ retain the headers already collected.
 Prompt Builder
 --------------
 The built-in ``prompt_builder`` uses the stored title and a solid border.
-Execution has no effect. Its ``get_agent_input`` starts with the fixed Sloon
-context identifying the node and absolute workspace path, describing graph
-structure, internal and external inputs, and CLI interaction. It includes
-the instruction to run ``sloon skill readwrite`` as text for the agent.
+Execution has no effect. Its ``get_agent_input`` combines content from its
+direct incoming nodes.
 
 Read the node's direct incoming connections through Nodes. Order the inputs
 by descending integer weight, then ascending node ID. Interpret textual
@@ -220,9 +218,10 @@ weights with Python's int conversion, using zero for missing or invalid values.
 Resolve each input's current type through Node Types, using Void when the
 type property is absent. Call ``get_agent_input`` with the input's node ID
 and the original workspace path and Nodes API. Skip empty strings. Preserve
-every other result verbatim, including whitespace. Join the standard context
-and input strings with two newline characters. Prompt construction performs
-no graph writes, CLI invocations, rendering, or node execution.
+every other result verbatim, including whitespace. Join those results with
+two newline characters. Return the empty string if there are no nonempty
+results. Prompt construction performs no graph writes, CLI invocations,
+rendering, or node execution.
 
 Cmd Session
 -----------
@@ -237,6 +236,36 @@ Pass the current workspace path, node ID, parsed argv, and the parent
 directory of the workspace path to ``systems.sessions.execute()``. Sessions
 owns launch, window persistence, and switching. Execution propagates
 Sessions errors and performs no shell invocation or node writes.
+
+AI Runner
+---------
+The built-in ``ai-runner`` renders the current stored ``title`` with a solid
+border. A missing title renders as an empty string. Rendering is read-only,
+and agent input is always empty.
+
+On execution, parse the current ``param`` with ``shlex.split()``. The template
+must have a nonempty executable followed by arguments that contain exactly
+one standalone ``{prompt}``. Reject embedded occurrences of ``{prompt}``,
+including when a standalone placeholder also appears. Raise a descriptive
+``ValueError`` for an invalid template.
+
+Use an empty prompt when there are no direct incoming nodes. For one input,
+resolve its current Node Type, defaulting to Void when its type is absent.
+Call its ``get_agent_input`` with the input's node ID and the original workspace
+path and Nodes API. Raise a descriptive ``ValueError`` for multiple inputs.
+
+For a nonempty prompt from any input type, prepend the fixed Sloon context
+using the runner's own node ID and absolute workspace path. The context
+describes graph structure, internal and external inputs, and CLI interaction,
+including the instruction to run ``sloon skill readwrite``. Separate the
+context and the verbatim input prompt with two newline characters. Replace
+the placeholder with the combined prompt as one argument. For an empty
+prompt, remove the placeholder and omit the context.
+
+Pass the resulting argv, workspace path, runner's node ID, and workspace
+parent directory to ``systems.sessions.execute()``. Sessions owns launch,
+persistence, and switching. The runner performs no shell invocation or node
+writes and propagates input and Sessions errors.
 
 Built-in Agent Input
 --------------------

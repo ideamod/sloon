@@ -1402,7 +1402,7 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
 
                 nodes.disconnect(source, container)
                 await pilot.pause(0.25)
-                self.assertIn("Agent Input", str(panel.render()))
+                self.assertNotIn("Agent Input", str(panel.render()))
                 self.assertNotIn("Changed input", str(panel.render()))
 
                 ui.select_node(empty)

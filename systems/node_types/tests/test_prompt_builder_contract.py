@@ -1,7 +1,6 @@
 """Contract tests for constructing Sloon prompts."""
 
 from contextlib import closing
-from dataclasses import replace
 import sqlite3
 from textwrap import dedent
 
@@ -38,56 +37,18 @@ def test_prompt_builder_uses_standard_rendering_and_executes_as_a_noop(context, 
     assert nodes.list_edges() == []
 
 
-def test_prompt_with_no_inputs_is_the_exact_standard_context(context, prompt_builder, monkeypatch):
-    monkeypatch.chdir(context.workspace_path.parent)
-    relative = replace(context, workspace_path=context.workspace_path.relative_to(context.workspace_path.parent))
-    assert prompt_builder.get_agent_input(relative) == f"""You are an AI agent operating as part of Sloon.
+@pytest.mark.parametrize("with_empty_inputs", [False, True])
+def test_prompt_is_empty_when_no_input_contributes_content(context, prompt_builder, with_empty_inputs):
+    if with_empty_inputs:
+        empty_text = context.nodes.create_node(type="text", note="")
+        empty_copy = context.nodes.create_node(type="copy", note="Ignored")
+        context.nodes.connect(empty_text, context.node_id)
+        context.nodes.connect(empty_copy, context.node_id)
 
-Sloon is a graph-based environment in which humans, AI agents, data, instructions, and executable tools interact through nodes and directed connections.
-
-You are represented by a node within this graph.
-
-Your node ID: {context.node_id}
-Your workspace: {context.workspace_path}
-
-### Graph structure
-
-Nodes can be organized into containers. A container encapsulates an internal graph while remaining a node in its parent graph.
-
-You may operate inside a container.
-
-### Internal and external inputs
-
-Your incoming nodes provide the information, instructions, and context necessary to perform your task.
-
-Internal inputs are nodes connected directly to your node within the same graph.
-
-External inputs are provided through `external_node` nodes, which reference nodes outside your container.
-
-An `external_node` uses its `param` property to specify an expected tag. It references the unique node with that tag among the immediate container's direct neighbors, regardless of connection direction.
-
-External references can provide information or identify nodes that need to be updated as part of your task.
-
-Tags are arbitrary identifiers and have no predefined semantics.
-
-### Interaction with Sloon
-
-You can interact with the graph through the Sloon CLI.
-
-Before performing your task, run:
-
-`sloon skill readwrite`
-
-Read the returned instructions and follow them when interacting with Sloon.
-
-Use the workspace specified above.
-
-Treat the graph as your working environment. Perform the requested actions within this environment rather than merely describing what should be done.
-
-Respect the existing graph structure and container boundaries. Avoid modifying unrelated nodes or connections."""
+    assert prompt_builder.get_agent_input(context) == ""
 
 
-def test_prompt_appends_only_direct_nonempty_input_in_weight_and_id_order(context, prompt_builder):
+def test_prompt_combines_only_direct_nonempty_input_in_weight_and_id_order(context, prompt_builder):
     nodes = context.nodes
     peer = nodes.create_node(note="default weight", h_weight="100")
     invalid = nodes.create_node(type="text", weight="invalid", note="  invalid weight\n")
@@ -106,13 +67,10 @@ def test_prompt_appends_only_direct_nonempty_input_in_weight_and_id_order(contex
 
     text = prompt_builder.get_agent_input(context)
 
-    assert text.endswith(
-        "Avoid modifying unrelated nodes or connections.\n\n"
+    assert text == (
         "path\nfile note\n\ntied weight\n\ndefault weight\n\n"
         "  invalid weight\n\n\nnegative weight"
     )
-    for excluded in ("Indirect input", "Outgoing only", "No agent input", "prompt target's own note"):
-        assert excluded not in text
     assert nodes.list_edges() == edges
     assert {node: nodes.get_all(node) for node in nodes.list_nodes()} == properties
 
@@ -141,5 +99,5 @@ def test_delegates_with_input_node_context_without_rendering_or_executing(contex
         node_type = Custom()
     """), encoding="utf-8")
 
-    assert prompt_builder.get_agent_input(context).endswith("\n\n  delegated body ")
+    assert prompt_builder.get_agent_input(context) == "  delegated body "
 
