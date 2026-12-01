@@ -59,10 +59,7 @@ Terminal interaction contract:
   Display at most the first three note lines and append an ellipsis when more
   lines exist. This truncation is presentation-only and must not modify note
   data. Render empty title, param, note, and tags values unobtrusively.
-- After TAGS, display the computed Agent Input in its own section with a
-  separator. Display the complete text literally, preserving formatting and
-  line breaks. Hide the section for empty or unavailable input. The panel
-  scrolls when its content is longer than the viewport.
+- The panel scrolls when its content is longer than the viewport.
 - Use one thin, dim horizontal rule after the Control status message, one after
   the selected-node header metadata, one between PARAM and NOTE, and one
   between NOTE and TAGS. Each rule spans the currently available content
@@ -70,9 +67,9 @@ Terminal interaction contract:
   a narrow terminal. Do not render adjacent duplicate rules or add blank lines
   around them.
 - Refresh the panel after Control status changes and periodically read
-  ``get_selected_info`` so selection, property, and agent-input changes appear
-  without a command, including updates to connected or referenced nodes.
-  Preserve Unicode and multiline content. The layout must wrap and
+  ``get_selected_info`` so selection and property changes appear without a
+  command. Selection and panel refreshes must not compute or display Agent
+  Input. Preserve Unicode and multiline content. The layout must wrap and
   reflow at narrow widths and after terminal resize without fixed-width boxes.
 - With no selection, display ``No node selected``. For a selected node without
   an property set, display empty title, param, note, and tags, effective type
@@ -94,8 +91,8 @@ Terminal interaction contract:
   and refresh behavior as ``:note``, using the current parameter text and
   persisting changed contents through ``set_selected_param``. ``:param <value>``
   remains the direct inline parameter update command.
-- The exact command ``:agent_input`` recomputes Agent Input for the current
-  selection and opens the complete UTF-8 text in Vim using read-only mode.
+- The exact command ``:agent_input`` calls ``get_selected_agent_input`` on demand
+  and opens the complete UTF-8 text in Vim using read-only mode.
   Use the same suspension, temporary-file cleanup, and refresh lifecycle as
   ``:note``. Discard all edits to the temporary file. Preserve selection, the
   active container, and graph data. Missing selection or unavailable input
@@ -143,18 +140,15 @@ class Direction(Enum):
 
 @dataclass(frozen=True)
 class NodeInfo:
-    """Effective properties and computed Agent Input for an existing node.
+    """Effective properties for an existing node.
 
     Control supplies its UI defaults for missing textual Nodes properties and
     parses ``weight`` and ``h_weight`` as integers, with zero for missing or
-    invalid values. Agent Input is separate from the stored properties.
-    An empty string means the type has no input to display. None means the
-    input could not be computed.
+    invalid values.
     """
 
     node_id: int
     properties: dict[str, str | int]
-    agent_input: str | None = ""
 
 
 @dataclass(frozen=True)
@@ -223,17 +217,22 @@ class ControlAPI(Protocol):
         ...
 
     def get_selected_info(self) -> NodeInfo | None:
-        """Return information about the selected existing node.
+        """Return effective properties of the selected existing node.
 
         Return None if no existing graph node is selected.
+        Do not create or modify properties or invoke Node Type behavior.
+        """
+        ...
 
+    def get_selected_agent_input(self) -> str | None:
+        """Compute Agent Input for the selected existing node on demand.
+
+        Raise NodeNotFoundError if no existing graph node is selected.
         Resolve the selected node's type and call its get_agent_input with
         the node ID, workspace path, and Nodes API. Recompute on each call.
-        If resolution fails, the method raises, or it returns a non-string,
-        return the properties with unavailable Agent Input.
-
-        Do not create or modify properties.
-        Do not execute or render the node.
+        Return None if type resolution or computation fails or the result
+        is not a string. An empty string is a valid result.
+        Do not modify graph data, execute the node, or render it.
         """
         ...
 

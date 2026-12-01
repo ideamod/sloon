@@ -15,7 +15,7 @@ from textual.widgets import Input, Static
 from systems.control import Direction, NodeInfo, TitleSearchResult, open_control
 from systems.control.spec.api import NODE_COLORS, ControlAPI
 from systems.graph_ui.spec.api import GraphUIAPI
-from systems.nodes import Nodes
+from systems.nodes import NodeNotFoundError, Nodes
 from systems.node_types import resolve_node_type
 
 
@@ -187,12 +187,6 @@ class ControlApp(App[None]):
         content.append("\nTAGS", style="bold dim")
         content.append("\n")
         content.append(tags or "—", style=None if tags else "dim")
-        if info.agent_input:
-            content.append("\n")
-            content.append(separator, style="dim")
-            content.append("\nAgent Input", style="bold dim")
-            content.append("\n")
-            content.append(info.agent_input)
         return content
 
     def action_move_left(self) -> None:
@@ -683,18 +677,21 @@ class ControlApp(App[None]):
         self._edit_selected_text("note")
 
     def _edit_selected_text(self, field: str) -> None:
-        info = self._control.get_selected_info()
-        if info is None:
-            self._show_status("No existing node is selected")
-            return
-
         read_only = field == "agent_input"
         if read_only:
-            original_text = info.agent_input
+            try:
+                original_text = self._control.get_selected_agent_input()
+            except NodeNotFoundError:
+                self._show_status("No existing node is selected")
+                return
             if original_text is None:
                 self._show_status("Could not compute Agent Input")
                 return
         else:
+            info = self._control.get_selected_info()
+            if info is None:
+                self._show_status("No existing node is selected")
+                return
             original_text = str(info.properties[field])
         label = {"note": "Note", "param": "Parameter", "agent_input": "Agent Input"}[field]
         temporary_path: Path | None = None

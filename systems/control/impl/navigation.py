@@ -113,13 +113,6 @@ class _Control:
         if selected is None:
             return None
         properties = _effective_properties(self._nodes.get_all(selected))
-        try:
-            node_type = self._resolve_node_type(properties["type"])
-            agent_input = node_type.get_agent_input(
-                NodeContext(selected, self._workspace_path, self._nodes)
-            )
-        except Exception:
-            agent_input = None
         return NodeInfo(
             node_id=selected,
             properties={
@@ -127,8 +120,21 @@ class _Control:
                 "weight": _weight(properties["weight"]),
                 "h_weight": _weight(properties["h_weight"]),
             },
-            agent_input=agent_input if isinstance(agent_input, str) else None,
         )
+
+    def get_selected_agent_input(self) -> str | None:
+        selected = self._existing_selection()
+        if selected is None:
+            raise NodeNotFoundError("No existing node is selected")
+        node_type_name = self._nodes.get_all(selected).get("type", _PROPERTY_DEFAULTS["type"])
+        try:
+            node_type = self._resolve_node_type(node_type_name)
+            agent_input = node_type.get_agent_input(
+                NodeContext(selected, self._workspace_path, self._nodes)
+            )
+        except Exception:
+            return None
+        return agent_input if isinstance(agent_input, str) else None
 
     def search_titles(self, query: str) -> tuple[TitleSearchResult, ...]:
         if not isinstance(query, str):

@@ -21,7 +21,7 @@ from systems.control import (
 from systems.control.app import ControlApp
 from systems.graph_ui import open_graph_ui
 from systems.node_types import NodeContext, resolve_node_type
-from systems.nodes import Nodes
+from systems.nodes import NodeNotFoundError, Nodes
 
 
 WORKSPACE_PATH = Path("/test.sloon")
@@ -33,11 +33,11 @@ def open_database(path):
     return connection
 
 
-def selected_info(node_id, *, agent_input="", **properties):
+def selected_info(node_id, **properties):
     return NodeInfo(node_id, {
         "type": "void", "title": "", "param": "", "status": "none",
         "note": "", "tags": "", "weight": 0, "h_weight": 0, **properties,
-    }, agent_input=agent_input)
+    })
 
 
 class ControlTests(unittest.TestCase):
@@ -176,19 +176,24 @@ class ControlTests(unittest.TestCase):
         )
         self.assertEqual(self.nodes.get_all(selected), {})
 
-    def test_get_selected_info_keeps_properties_when_agent_input_fails(self) -> None:
+    def test_get_selected_agent_input_reports_unavailable_input(self) -> None:
         selected = self.nodes.create_node(type="custom", title="Still available")
         self.graph_ui.select_node(selected)
         node_type = Mock()
         node_type.get_agent_input.side_effect = ValueError("input failed")
         control = open_control(self.nodes, self.graph_ui, Mock(return_value=node_type), workspace_path=WORKSPACE_PATH)
 
-        self.assertEqual(control.get_selected_info(), selected_info(
-            selected, type="custom", title="Still available", agent_input=None,
-        ))
+        self.assertIsNone(control.get_selected_agent_input())
         node_type.get_agent_input.assert_called_once_with(NodeContext(selected, WORKSPACE_PATH, self.nodes))
         node_type.execute.assert_not_called()
         node_type.render.assert_not_called()
+
+    def test_get_selected_agent_input_requires_a_valid_selection(self) -> None:
+        for selected in (None, 999):
+            with self.subTest(selected=selected):
+                self.graph_ui.select_node(selected)
+                with self.assertRaises(NodeNotFoundError):
+                    self.control.get_selected_agent_input()
 
     def test_get_selected_info_rejects_missing_and_invalid_selection(self) -> None:
         self.assertIsNone(self.control.get_selected_info())
@@ -587,7 +592,7 @@ class ControlTests(unittest.TestCase):
                 self.assertEqual(self.nodes.get_all(node_id), {field: str(value)})
                 self.assertEqual(
                     self.control.get_selected_info(),
-                    selected_info(node_id, agent_input=value if field == "note" else "", **{field: value}),
+                    selected_info(node_id, **{field: value}),
                 )
 
     def test_property_edits_reject_invalid_values_without_changes(self) -> None:
@@ -956,10 +961,13 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
             nodes = Nodes(connection)
             ui = open_graph_ui(connection)
             container = nodes.create_node(type="container")
-            node = nodes.create_node(type="text", note="Old input", container_id=str(container))
+            node = nodes.create_node(type="prompt_builder", container_id=str(container))
+            source = nodes.create_node(type="text", note="Old input", container_id=str(container))
+            nodes.connect(source, node)
             ui.set_active_container_id(str(container))
             ui.select_node(node)
-            app = ControlApp(open_control(nodes, ui, resolve_node_type, workspace_path=WORKSPACE_PATH))
+            resolve_type = Mock(wraps=resolve_node_type)
+            app = ControlApp(open_control(nodes, ui, resolve_type, workspace_path=WORKSPACE_PATH))
             app.suspend = Mock(return_value=nullcontext())
             original = "  😀\r\nsecond\nthird\nfourth [bold]  \n\n"
             temporary_path = None
@@ -976,17 +984,19 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
             with patch("systems.control.app.subprocess.run", side_effect=view_input):
                 async with app.run_test() as pilot:
                     await pilot.press(":", *"agent_input")
-                    nodes.set(node, "note", original)
+                    resolve_type.assert_not_called()
+                    nodes.set(source, "note", original)
                     before = {node_id: nodes.get_all(node_id) for node_id in nodes.list_nodes()}
                     await pilot.press("enter")
                     status = str(app.query_one("#status", Static).render())
 
             self.assertEqual(status, "Agent Input viewed")
+            resolve_type.assert_called_once_with("prompt_builder")
             app.suspend.assert_called_once_with()
             self.assertIsNotNone(temporary_path)
             self.assertFalse(temporary_path.exists())
             self.assertEqual({node_id: nodes.get_all(node_id) for node_id in nodes.list_nodes()}, before)
-            self.assertEqual(nodes.list_edges(), [])
+            self.assertEqual(nodes.list_edges(), [(source, node)])
             self.assertEqual(ui.get_active_container_id(), str(container))
             self.assertEqual(ui.get_selected_node(), node)
 
@@ -1293,12 +1303,11 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_panel_displays_all_selected_node_fields_and_multiline_text(
         self,
     ) -> None:
-        param = "first param line\nsecond param line"
+        param = "first param line\n" + "middle param line\n" * 40 + "last param line"
         note = "first note line\nsecond note line\nthird note line\nhidden line"
         tags = "python, development, agent 😀"
-        agent_input = "  [bold]literal 😀\n\n" + "Agent line\n" * 40 + "  final line  "
         control = Mock()
-        control.get_selected_info.return_value = selected_info(12, type="cmd", param=param, title="Open Google", status="success", note=note, tags=tags, agent_input=agent_input)
+        control.get_selected_info.return_value = selected_info(12, type="cmd", param=param, title="Open Google", status="success", note=note, tags=tags)
         app = ControlApp(control)
 
         async with app.run_test() as pilot:
@@ -1324,9 +1333,7 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
             content,
         )
         self.assertNotIn("hidden line", content)
-        self.assertIn(f"TAGS\n{tags}", content)
-        self.assertGreater(content.index("Agent Input"), content.index(tags))
-        self.assertTrue(content.endswith(f"Agent Input\n{agent_input}"))
+        self.assertTrue(content.endswith(f"TAGS\n{tags}"))
         self.assertIn("WEIGHT  0", content)
         self.assertLessEqual(narrow_width, 24)
         control.set_selected_note.assert_not_called()
@@ -1376,39 +1383,32 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Title", content)
         self.assertIn("text  ● progress", content)
 
-    async def test_panel_recomputes_agent_input_when_connected_data_and_selection_change(self) -> None:
+    async def test_selection_and_periodic_refresh_skip_agent_input(self) -> None:
         with closing(open_database(":memory:")) as connection:
             nodes = Nodes(connection)
             ui = open_graph_ui(connection)
-            container = nodes.create_node(type="container")
-            external = nodes.create_node(type="external_node", container_id=str(container), param="relay")
-            prompt = nodes.create_node(type="prompt_builder", container_id=str(container))
-            empty = nodes.create_node(type="copy", container_id=str(container))
-            source = nodes.create_node(type="text", tags="relay", note="First input")
-            nodes.connect(external, prompt)
-            nodes.connect(source, container)
-            ui.set_active_container_id(str(container))
-            ui.select_node(prompt)
-            app = ControlApp(open_control(nodes, ui, resolve_node_type, workspace_path=WORKSPACE_PATH))
+            node = nodes.create_node(type="custom", title="Before refresh")
+            node_type = Mock()
+            node_type.get_agent_input.return_value = "Input available on demand"
+            resolve_type = Mock(return_value=node_type)
+            app = ControlApp(open_control(nodes, ui, resolve_type, workspace_path=WORKSPACE_PATH))
 
             async with app.run_test() as pilot:
                 panel = app.query_one("#selected-node-info", Static)
-                self.assertIn("First input", str(panel.render()))
-
-                nodes.set(source, "note", "Changed input")
-                await pilot.pause(0.25)
-                self.assertIn("Changed input", str(panel.render()))
-                self.assertNotIn("First input", str(panel.render()))
-
-                nodes.disconnect(source, container)
-                await pilot.pause(0.25)
+                await pilot.press("/", *str(node), "enter")
+                self.assertEqual(ui.get_selected_node(), node)
+                self.assertIn("Before refresh", str(panel.render()))
                 self.assertNotIn("Agent Input", str(panel.render()))
-                self.assertNotIn("Changed input", str(panel.render()))
+                node_type.get_agent_input.assert_not_called()
 
-                ui.select_node(empty)
+                nodes.set(node, "title", "After refresh")
                 await pilot.pause(0.25)
-                self.assertIn(f"SELECTED NODE  #{empty}", str(panel.render()))
-                self.assertNotIn("Agent Input", str(panel.render()))
+                content = str(panel.render())
+                self.assertIn("After refresh", content)
+                self.assertNotIn("Agent Input", content)
+                self.assertNotIn("Input available on demand", content)
+                node_type.get_agent_input.assert_not_called()
+                resolve_type.assert_not_called()
 
     async def test_panel_uses_effective_defaults_for_missing_properties(
         self,

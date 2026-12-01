@@ -63,9 +63,8 @@ components and branches.
 | Up Arrow / Down Arrow | Increase / decrease `weight` by 1 |
 | `h` / `j` / `k` / `l` | Move selection left / down / up / right |
 
-The selected-node panel shows nonempty **Agent Input** after Tags. It updates
-automatically as the selection or its input data changes. Scroll the panel to
-read longer text.
+The selected-node panel updates automatically as the selection or its
+properties change. Scroll the panel to read longer text.
 
 | Control command | Action |
 | --- | --- |
