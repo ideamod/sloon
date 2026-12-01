@@ -1,10 +1,12 @@
 """Tests for graph controls."""
 
+import asyncio
 from contextlib import closing, nullcontext
 import sqlite3
 import subprocess
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 
 from rich.color import Color
@@ -196,12 +198,11 @@ class ControlTests(unittest.TestCase):
                     self.control.get_selected_agent_input()
 
     def test_get_selected_info_rejects_missing_and_invalid_selection(self) -> None:
-        self.assertIsNone(self.control.get_selected_info())
-
-        self.graph_ui.select_node(999)
-
-        self.assertIsNone(self.control.get_selected_info())
-        self.assertEqual(self.graph_ui.get_selected_node(), 999)
+        for selected in (None, -1, 999):
+            with self.subTest(selected=selected):
+                self.graph_ui.select_node(selected)
+                self.assertIsNone(self.control.get_selected_info())
+                self.assertEqual(self.graph_ui.get_selected_node(), selected)
 
     def test_search_titles_matches_case_insensitive_partial_text_and_spaces(
         self,
@@ -1350,38 +1351,99 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
             "failure": "red",
         }
 
-        async with app.run_test() as pilot:
+        async with app.run_test():
             panel = app.query_one("#selected-node-info", Static)
             for status, color in expected_colors.items():
                 with self.subTest(status=status):
                     control.get_selected_info.return_value = selected_info(1, status=status)
-                    await pilot.pause(0.15)
+                    app._refresh_selected_node_info()
                     style = next(
                         segment.style for segment in app.console.render(panel.render())
                         if f"● {status}" in segment.text
                     )
                     self.assertEqual(style.color.get_truecolor(), Color.parse(color).get_truecolor())
 
-    async def test_panel_refreshes_selection_and_properties_automatically(
-        self,
-    ) -> None:
-        control = Mock()
-        control.get_selected_info.return_value = None
-        app = ControlApp(control)
+    async def test_interactive_updates_refresh_details_with_timer_disabled(self) -> None:
+        with closing(open_database(":memory:")) as connection:
+            nodes = Nodes(connection)
+            ui = open_graph_ui(connection)
+            first = nodes.create_node(title="First")
+            second = nodes.create_node(title="Second")
+            nodes.connect(first, second)
+            app = ControlApp(open_control(nodes, ui, resolve_node_type, workspace_path=WORKSPACE_PATH))
 
-        async with app.run_test() as pilot:
-            await pilot.pause(0.2)
-            self.assertEqual(
-                str(app.query_one("#selected-node-info", Static).render()),
-                "SELECTED NODE\nNo node selected",
-            )
-            control.get_selected_info.return_value = selected_info(7, type="text", param="body", title="Title", status="progress", note="Note")
-            await pilot.pause(0.2)
-            content = str(app.query_one("#selected-node-info", Static).render())
+            with patch.object(app, "set_interval"):
+                async with app.run_test() as pilot:
+                    panel = app.query_one("#selected-node-info", Static)
+                    self.assertIn("No node selected", str(panel.render()))
 
-        self.assertIn("SELECTED NODE  #7", content)
-        self.assertIn("Title", content)
-        self.assertIn("text  ● progress", content)
+                    await pilot.press("/", *str(first), "enter")
+                    self.assertIn("First", str(panel.render()))
+
+                    await pilot.press("l")
+                    self.assertEqual(ui.get_selected_node(), second)
+                    self.assertIn("Second", str(panel.render()))
+
+                    await pilot.press("t")
+                    app.query_one("#node-command", Input).value = "Renamed"
+                    await pilot.press("enter")
+                    self.assertIn("Renamed", str(panel.render()))
+
+                    await pilot.press(":", "d", "enter")
+                    self.assertEqual(ui.get_selected_node(), first)
+                    self.assertIn("First", str(panel.render()))
+
+    async def test_next_background_refresh_reads_only_selected_node_properties(self) -> None:
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "workspace.db"
+            with closing(open_database(database)) as connection, closing(open_database(database)) as other:
+                nodes = Nodes(connection)
+                ui = open_graph_ui(connection)
+                container = nodes.create_node(type="container")
+                node = nodes.create_node(title="Before external edit")
+                ui.select_node(node)
+                app = ControlApp(open_control(nodes, ui, resolve_node_type, workspace_path=WORKSPACE_PATH))
+                refreshed = asyncio.Event()
+                set_interval = app.set_interval
+
+                def observe_interval(interval, callback):
+                    def tick():
+                        callback()
+                        refreshed.set()
+
+                    return set_interval(interval, tick)
+
+                with patch.object(app, "set_interval", side_effect=observe_interval) as schedule:
+                    async with app.run_test():
+                        schedule.assert_called_once_with(1.0, app._refresh_selected_node_info)
+                        panel = app.query_one("#selected-node-info", Static)
+                        self.assertIn("Before external edit", str(panel.render()))
+
+                        external_nodes = Nodes(other)
+                        external_nodes.set(node, "title", "After external edit")
+                        external_nodes.set(node, "container_id", str(container))
+                        self.assertIn("Before external edit", str(panel.render()))
+                        with patch(
+                            "systems.control.impl.navigation.calculate_mind_map_projection",
+                            side_effect=AssertionError("Background refresh calculated a projection"),
+                        ), patch.object(
+                            nodes, "list_nodes",
+                            side_effect=AssertionError("Background refresh listed the graph"),
+                        ), patch.object(
+                            nodes, "list_edges",
+                            side_effect=AssertionError("Background refresh read graph edges"),
+                        ):
+                            refreshed.clear()
+                            await asyncio.wait_for(refreshed.wait(), timeout=5)
+                            self.assertIn("After external edit", str(panel.render()))
+                            self.assertEqual(ui.get_selected_node(), node)
+                            self.assertEqual(ui.get_active_container_id(), "")
+
+                            external_nodes.delete_node(node)
+                            refreshed.clear()
+                            await asyncio.wait_for(refreshed.wait(), timeout=5)
+                            self.assertIn("No node selected", str(panel.render()))
+                            self.assertEqual(ui.get_selected_node(), node)
 
     async def test_selection_and_periodic_refresh_skip_agent_input(self) -> None:
         with closing(open_database(":memory:")) as connection:
@@ -1393,22 +1455,24 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
             resolve_type = Mock(return_value=node_type)
             app = ControlApp(open_control(nodes, ui, resolve_type, workspace_path=WORKSPACE_PATH))
 
-            async with app.run_test() as pilot:
-                panel = app.query_one("#selected-node-info", Static)
-                await pilot.press("/", *str(node), "enter")
-                self.assertEqual(ui.get_selected_node(), node)
-                self.assertIn("Before refresh", str(panel.render()))
-                self.assertNotIn("Agent Input", str(panel.render()))
-                node_type.get_agent_input.assert_not_called()
+            with patch.object(app, "set_interval") as set_interval:
+                async with app.run_test() as pilot:
+                    panel = app.query_one("#selected-node-info", Static)
+                    await pilot.press("/", *str(node), "enter")
+                    self.assertEqual(ui.get_selected_node(), node)
+                    self.assertIn("Before refresh", str(panel.render()))
+                    self.assertNotIn("Agent Input", str(panel.render()))
+                    node_type.get_agent_input.assert_not_called()
 
-                nodes.set(node, "title", "After refresh")
-                await pilot.pause(0.25)
-                content = str(panel.render())
-                self.assertIn("After refresh", content)
-                self.assertNotIn("Agent Input", content)
-                self.assertNotIn("Input available on demand", content)
-                node_type.get_agent_input.assert_not_called()
-                resolve_type.assert_not_called()
+                    nodes.set(node, "title", "After refresh")
+                    _, refresh = set_interval.call_args.args
+                    refresh()
+                    content = str(panel.render())
+                    self.assertIn("After refresh", content)
+                    self.assertNotIn("Agent Input", content)
+                    self.assertNotIn("Input available on demand", content)
+                    node_type.get_agent_input.assert_not_called()
+                    resolve_type.assert_not_called()
 
     async def test_panel_uses_effective_defaults_for_missing_properties(
         self,
@@ -1439,24 +1503,25 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
         control.get_selected_info.return_value = selected_info(4, type="text", param="body", title="Title", status="none", note="Note")
         app = ControlApp(control)
 
-        async with app.run_test() as pilot:
-            status = app.query_one("#status", Static)
-            scroll = app.query_one("#selected-node-scroll", VerticalScroll)
-            panel = app.query_one("#selected-node-info", Static)
-            self.assertEqual(str(status.render()), "Ready")
-            self.assertFalse(app.query("#status-separator"))
+        with patch.object(app, "set_interval"):
+            async with app.run_test() as pilot:
+                status = app.query_one("#status", Static)
+                scroll = app.query_one("#selected-node-scroll", VerticalScroll)
+                panel = app.query_one("#selected-node-info", Static)
+                self.assertEqual(str(status.render()), "Ready")
+                self.assertFalse(app.query("#status-separator"))
 
-            for width in (18, 38):
-                with self.subTest(width=width):
-                    await pilot.resize_terminal(width, 30)
-                    await pilot.pause(0.2)
-                    self.assertEqual(status.region.bottom, scroll.region.y)
-                    rules = [
-                        line
-                        for line in str(panel.render()).splitlines()
-                        if line and set(line) == {"─"}
-                    ]
-                    self.assertEqual(rules, ["─" * (width - 2)] * 3)
+                for width in (18, 38):
+                    with self.subTest(width=width):
+                        await pilot.resize_terminal(width, 30)
+                        await pilot.pause(0.2)
+                        self.assertEqual(status.region.bottom, scroll.region.y)
+                        rules = [
+                            line
+                            for line in str(panel.render()).splitlines()
+                            if line and set(line) == {"─"}
+                        ]
+                        self.assertEqual(rules, ["─" * (width - 2)] * 3)
 
     async def test_status_message_uses_semantic_presentation(self) -> None:
         control = Mock()

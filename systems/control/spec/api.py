@@ -66,11 +66,15 @@ Terminal interaction contract:
   width, updates after terminal resize, and remains at least one cell wide in
   a narrow terminal. Do not render adjacent duplicate rules or add blank lines
   around them.
-- Refresh the panel after Control status changes and periodically read
-  ``get_selected_info`` so selection and property changes appear without a
-  command. Selection and panel refreshes must not compute or display Agent
-  Input. Preserve Unicode and multiline content. The layout must wrap and
-  reflow at narrow widths and after terminal resize without fixed-width boxes.
+- Refresh the panel immediately after Control operations that affect selection
+  or selected-node properties. A separate refresh trigger runs every 1000 ms
+  to reflect external property changes to the node identified by the current
+  Graph UI selection. Its read is limited to that selection ID and the
+  corresponding node. Do not read the entire graph, calculate its projection,
+  validate node visibility, or change selection during periodic refresh.
+  Selection and panel refreshes must not compute or display Agent Input.
+  Preserve Unicode and multiline content. The layout must wrap and reflow at
+  narrow widths and after terminal resize without fixed-width boxes.
 - With no selection, display ``No node selected``. For a selected node without
   an property set, display empty title, param, note, and tags, effective type
   ``void``, and status ``none``. Displaying the panel must not modify data.
@@ -217,10 +221,12 @@ class ControlAPI(Protocol):
         ...
 
     def get_selected_info(self) -> NodeInfo | None:
-        """Return effective properties of the selected existing node.
+        """Return effective properties for the node identified by Graph UI selection.
 
-        Return None if no existing graph node is selected.
-        Do not create or modify properties or invoke Node Type behavior.
+        Read the selection ID and the corresponding node's properties directly.
+        Return None for an absent or invalid selection or a missing node.
+        Do not validate visibility, project the graph, modify state, or invoke
+        Node Type behavior.
         """
         ...
 

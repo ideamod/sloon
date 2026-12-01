@@ -95,16 +95,17 @@ class ControlApp(App[None]):
 
     def on_mount(self) -> None:
         self._refresh_selected_node_info()
-        self.set_interval(0.1, self._refresh_selected_node_info)
+        self.set_interval(1.0, self._refresh_selected_node_info)
 
     def on_resize(self, event: events.Resize) -> None:
-        self._refresh_selected_node_info()
+        self._refresh_selected_node_info(width=event.size.width)
 
-    def _refresh_selected_node_info(self) -> None:
+    def _refresh_selected_node_info(self, *, width: int | None = None) -> None:
         info = self._control.get_selected_info()
         if not isinstance(info, NodeInfo):
             info = None
-        content = self._format_selected_node(info, self.size.width - 2)
+        width = self.size.width if width is None else width
+        content = self._format_selected_node(info, width - 2)
         for panel in self.query("#selected-node-info"):
             if panel.content != content:
                 panel.update(content)
@@ -813,6 +814,7 @@ class ControlApp(App[None]):
         self._show_status(f"Selected: {selected}")
 
     def _show_status(self, status: str) -> None:
+        """Report an action's result and refresh the details immediately."""
         status_widget = self.query_one("#status", Static)
         status_widget.update(status)
         status_widget.remove_class(

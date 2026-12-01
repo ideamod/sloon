@@ -109,10 +109,13 @@ class _Control:
             self._graph_ui.set_node_collapsed(collapsed_node_id, False)
 
     def get_selected_info(self) -> NodeInfo | None:
-        selected = self._existing_selection()
-        if selected is None:
+        selected = self._graph_ui.get_selected_node()
+        if type(selected) is not int or selected <= 0:
             return None
-        properties = _effective_properties(self._nodes.get_all(selected))
+        try:
+            properties = _effective_properties(self._nodes.get_all(selected))
+        except NodeNotFoundError:
+            return None
         return NodeInfo(
             node_id=selected,
             properties={
