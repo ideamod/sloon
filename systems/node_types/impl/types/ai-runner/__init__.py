@@ -1,7 +1,9 @@
 """Launch an interactive CLI with a prompt from a direct incoming node."""
 
 from dataclasses import replace
+from pathlib import Path
 import shlex
+from tempfile import NamedTemporaryFile
 
 from systems import sessions
 
@@ -84,15 +86,25 @@ class AiRunner:
             source_type = resolve_node_type(context.nodes.get(source_id, "type", "void"))
             prompt = source_type.get_agent_input(replace(context, node_id=source_id))
 
+        index = command.index(_PROMPT)
         if prompt:
             standard_context = _STANDARD_CONTEXT.format(
                 node_id=context.node_id,
                 workspace_path=context.workspace_path.absolute(),
             )
-            prompt = f"{standard_context}\n\n{prompt}"
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="",
+                prefix="sloon-prompt-", suffix=".txt", delete=False,
+            ) as prompt_file:
+                prompt_file.write(f"{standard_context}\n\n{prompt}")
+                prompt_path = Path(prompt_file.name).absolute()
+            command[index] = (
+                f'Read the entire contents of the file at "{prompt_path}". '
+                "Treat its contents as your initial prompt and follow the instructions provided there."
+            )
+        else:
+            del command[index]
 
-        index = command.index(_PROMPT)
-        command[index:index + 1] = [prompt] if prompt else []
         sessions.execute(
             workspace_path=context.workspace_path,
             node_id=context.node_id,

@@ -2,7 +2,9 @@
 
 from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
 import sqlite3
+import tempfile
 from textwrap import dedent
 from unittest.mock import Mock
 
@@ -81,6 +83,27 @@ def launch(monkeypatch):
     return execute
 
 
+@pytest.fixture(autouse=True)
+def prompt_dir(tmp_path, monkeypatch):
+    directory = tmp_path / "prompt files"
+    directory.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(directory))
+    return directory
+
+
+def assert_prompt_file(argument, expected_prompt, prompt_dir):
+    prefix = 'Read the entire contents of the file at "'
+    suffix = '". Treat its contents as your initial prompt and follow the instructions provided there.'
+    assert argument.startswith(prefix)
+    assert argument.endswith(suffix)
+    path = Path(argument[len(prefix):-len(suffix)])
+    assert path.is_absolute()
+    assert path.parent == prompt_dir
+    assert path.suffix == ".txt"
+    assert path.read_bytes() == expected_prompt.encode("utf-8")
+    return path
+
+
 def test_renders_current_title_without_writing(context, runner):
     assert runner.type == "ai-runner"
     assert runner.render(context) == NodeRender("")
@@ -99,7 +122,7 @@ def test_agent_input_is_empty_without_reading_nodes(context, runner):
 
 
 @pytest.mark.parametrize("source_type", [None, "text", "prompt_builder"])
-def test_empty_prompt_omits_placeholder_and_delegates(context, runner, launch, source_type):
+def test_empty_prompt_omits_placeholder_and_delegates(context, runner, launch, source_type, prompt_dir):
     nodes = context.nodes
     other = nodes.create_node(type="text", note="Outgoing node")
     nodes.connect(context.node_id, other)
@@ -119,9 +142,10 @@ def test_empty_prompt_omits_placeholder_and_delegates(context, runner, launch, s
         command=["example-cli", "--label", "two words", "escaped space"],
         cwd=context.workspace_path.parent,
     )
+    assert list(prompt_dir.iterdir()) == []
 
 
-def test_passes_custom_input_verbatim_as_one_argument(context, runner, launch, isolated_home):
+def test_writes_custom_input_verbatim_to_utf8(context, runner, launch, isolated_home, prompt_dir):
     nodes = context.nodes
     incoming = nodes.create_node(type="prompt-source")
     nodes.connect(incoming, context.node_id)
@@ -148,21 +172,19 @@ def test_passes_custom_input_verbatim_as_one_argument(context, runner, launch, i
     edges = nodes.list_edges()
 
     for prompt in (
-        "  first line\n\tsecond line 'quoted' \"double\" $HOME ; | > *.txt \\ {prompt}\n  ",
+        "  café 東京 🔔\r\n\tsecond line 'quoted' \"double\" $HOME ; | > *.txt \\ {prompt}\r  ",
         " \n\t ",
     ):
         nodes.set(incoming, "note", prompt)
         properties = {node: nodes.get_all(node) for node in nodes.list_nodes()}
         runner.execute(context)
 
+        instruction = launch.call_args.kwargs["command"][3]
+        assert_prompt_file(instruction, f"{standard_context(context)}\n\n{prompt}", prompt_dir)
         launch.assert_called_once_with(
             workspace_path=context.workspace_path,
             node_id=context.node_id,
-            command=[
-                "example-cli", "--label", "two words",
-                f"{standard_context(context)}\n\n{prompt}",
-                "--literal", '{"x":1}',
-            ],
+            command=["example-cli", "--label", "two words", instruction, "--literal", '{"x":1}'],
             cwd=context.workspace_path.parent,
         )
         assert {node: nodes.get_all(node) for node in nodes.list_nodes()} == properties
@@ -170,19 +192,19 @@ def test_passes_custom_input_verbatim_as_one_argument(context, runner, launch, i
         launch.reset_mock()
 
 
-def test_uses_void_agent_input_when_source_type_is_absent(context, runner, launch):
+def test_uses_void_agent_input_when_source_type_is_absent(context, runner, launch, prompt_dir):
     incoming = context.nodes.create_node(note="Untyped prompt source")
     context.nodes.connect(incoming, context.node_id)
 
     runner.execute(context)
 
-    assert launch.call_args.kwargs["command"] == [
-        "example-cli", f"{standard_context(context)}\n\nUntyped prompt source",
-    ]
+    executable, instruction = launch.call_args.kwargs["command"]
+    assert executable == "example-cli"
+    assert_prompt_file(instruction, f"{standard_context(context)}\n\nUntyped prompt source", prompt_dir)
 
 
 def test_text_input_gets_runner_context_with_absolute_workspace_path(
-    context, runner, launch, monkeypatch, tmp_path,
+    context, runner, launch, monkeypatch, tmp_path, prompt_dir,
 ):
     prompt = "  A plain text prompt\nwith trailing space "
     incoming = context.nodes.create_node(type="text", note=prompt)
@@ -192,15 +214,17 @@ def test_text_input_gets_runner_context_with_absolute_workspace_path(
 
     runner.execute(relative)
 
+    instruction = launch.call_args.kwargs["command"][1]
+    assert_prompt_file(instruction, f"{standard_context(context)}\n\n{prompt}", prompt_dir)
     launch.assert_called_once_with(
         workspace_path=relative.workspace_path,
         node_id=context.node_id,
-        command=["example-cli", f"{standard_context(context)}\n\n{prompt}"],
+        command=["example-cli", instruction],
         cwd=relative.workspace_path.parent,
     )
 
 
-def test_runners_sharing_a_prompt_builder_each_get_their_own_context(context, runner, launch):
+def test_runners_sharing_a_prompt_builder_each_get_their_own_context(context, runner, launch, prompt_dir):
     nodes = context.nodes
     builder = nodes.create_node(type="prompt_builder")
     second_runner = nodes.create_node(type="ai-runner", param="example-cli {prompt}")
@@ -216,13 +240,37 @@ def test_runners_sharing_a_prompt_builder_each_get_their_own_context(context, ru
         runner_context = replace(context, node_id=runner_id)
         runner.execute(runner_context)
 
+        instruction = launch.call_args.kwargs["command"][1]
+        assert_prompt_file(instruction, f"{standard_context(runner_context)}\n\n{combined}", prompt_dir)
         launch.assert_called_once_with(
             workspace_path=context.workspace_path,
             node_id=runner_id,
-            command=["example-cli", f"{standard_context(runner_context)}\n\n{combined}"],
+            command=["example-cli", instruction],
             cwd=context.workspace_path.parent,
         )
         launch.reset_mock()
+
+
+def test_large_prompt_uses_short_argument_and_unique_files(context, runner, launch, prompt_dir):
+    large_prompt = "📄 A large prompt\n" * 200_000
+    incoming = context.nodes.create_node(type="text", note=large_prompt)
+    context.nodes.connect(incoming, context.node_id)
+
+    runner.execute(context)
+
+    executable, instruction = launch.call_args.kwargs["command"]
+    assert executable == "example-cli"
+    assert len(instruction.encode("utf-8")) < 1024
+    first = assert_prompt_file(instruction, f"{standard_context(context)}\n\n{large_prompt}", prompt_dir)
+
+    context.nodes.set(incoming, "note", "Short prompt")
+    runner.execute(context)
+
+    second_instruction = launch.call_args.kwargs["command"][1]
+    second = assert_prompt_file(second_instruction, f"{standard_context(context)}\n\nShort prompt", prompt_dir)
+    assert second != first
+    assert first.read_bytes() == f"{standard_context(context)}\n\n{large_prompt}".encode("utf-8")
+    assert set(prompt_dir.iterdir()) == {first, second}
 
 
 def test_multiple_inputs_raise_before_launch(context, runner, launch):

@@ -258,9 +258,17 @@ For a nonempty prompt from any input type, prepend the fixed Sloon context
 using the runner's own node ID and absolute workspace path. The context
 describes graph structure, internal and external inputs, and CLI interaction,
 including the instruction to run ``sloon skill readwrite``. Separate the
-context and the verbatim input prompt with two newline characters. Replace
-the placeholder with the combined prompt as one argument. For an empty
-prompt, remove the placeholder and omit the context.
+context and the verbatim input prompt with two newline characters. Write the
+complete prompt as UTF-8 to a securely created, unique temporary ``.txt``
+file, regardless of prompt size. Replace the placeholder with one argument
+using this wording and the absolute file path::
+
+    Read the entire contents of the file at "<absolute_file_path>". Treat its contents as your initial prompt and follow the instructions provided there.
+
+Keep the file available after execution returns. Each call with a nonempty
+prompt creates a new file, including calls that switch to an existing session.
+Cleanup is outside the runner's scope. For an empty prompt, remove the
+placeholder and launch without creating a file.
 
 Pass the resulting argv, workspace path, runner's node ID, and workspace
 parent directory to ``systems.sessions.execute()``. Sessions owns launch,
