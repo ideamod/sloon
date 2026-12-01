@@ -129,19 +129,29 @@ class Nodes:
         return [row[0] for row in self._connection.execute("SELECT id FROM graph_nodes ORDER BY id")]
 
     def get(self, node_id: int, key: str, default: Any = _MISSING) -> str:
-        self._require_node(node_id, cursor=self._connection.cursor())
-        name = _key(key)
-        if default is not _MISSING:
-            _value(default)
-        row = self._connection.execute(
-            "SELECT value FROM node_properties WHERE node_id = ? AND key = ?",
-            (node_id, name),
+        cursor = self._connection.cursor()
+        bound_id = _bind_node_id(node_id)
+        try:
+            name = _key(key)
+            if default is not _MISSING:
+                _value(default)
+        except NodesError:
+            # A missing node takes precedence over an invalid key or default.
+            self._require_node(node_id, cursor=cursor)
+            raise
+        row = cursor.execute(
+            "SELECT p.value FROM graph_nodes AS n "
+            "LEFT JOIN node_properties AS p ON p.node_id = n.id AND p.key = ? "
+            "WHERE n.id = ?",
+            (name, bound_id),
         ).fetchone()
         if row is None:
-            if default is not _MISSING:
-                return default
-            raise PropertyNotFoundError(f"property does not exist: {name!r}")
-        return row[0]
+            raise _missing_node(node_id)
+        if row[0] is not None:
+            return row[0]
+        if default is not _MISSING:
+            return default
+        raise PropertyNotFoundError(f"property does not exist: {name!r}")
 
     def _set_existing(self, node_id: int, key: str, value: str) -> None:
         self._connection.execute(
@@ -157,12 +167,21 @@ class Nodes:
         self._commit(transaction_was_active)
 
     def get_all(self, node_id: int) -> dict[str, str]:
-        self._require_node(node_id)
         rows = self._connection.execute(
-            "SELECT key, value FROM node_properties WHERE node_id = ? ORDER BY key",
-            (node_id,),
+            "SELECT p.key, p.value FROM graph_nodes AS n "
+            "LEFT JOIN node_properties AS p ON p.node_id = n.id "
+            "WHERE n.id = ? ORDER BY p.key",
+            (_bind_node_id(node_id),),
         )
-        return dict(rows)
+        first = rows.fetchone()
+        if first is None:
+            raise _missing_node(node_id)
+        key, value = first
+        if key is None:
+            return {}
+        properties = {key: value}
+        properties.update(rows)
+        return properties
 
     def get_many(
         self, node_ids: list[int], keys: list[str]
@@ -174,24 +193,28 @@ class Nodes:
         if not ids:
             return {}
         placeholders = ",".join("?" for _ in ids)
-        existing = {row[0] for row in cursor.execute(
-            f"SELECT id FROM graph_nodes WHERE id IN ({placeholders})",
-            [_bind_node_id(node_id) for node_id in ids],
-        )}
-        missing = next((node_id for node_id in ids if node_id not in existing), None)
-        if missing is not None:
-            raise _missing_node(missing)
-        result: dict[int, dict[str, str]] = {node_id: {} for node_id in ids}
+        bound_ids = [_bind_node_id(node_id) for node_id in ids]
         if requested:
             key_marks = ",".join("?" for _ in requested)
-            rows = self._connection.execute(
-                f"SELECT node_id, key, value FROM node_properties "
-                f"WHERE node_id IN ({placeholders}) AND key IN ({key_marks})",
-                [*ids, *requested],
+            rows = cursor.execute(
+                "SELECT n.id, p.key, p.value FROM graph_nodes AS n "
+                f"LEFT JOIN node_properties AS p ON p.node_id = n.id AND p.key IN ({key_marks}) "
+                f"WHERE n.id IN ({placeholders})",
+                [*requested, *bound_ids],
             )
+            properties: dict[int, dict[str, str]] = {}
             for node_id, name, value in rows:
-                result[node_id][name] = value
-        return result
+                node_properties = properties.setdefault(node_id, {})
+                if name is not None:
+                    node_properties[name] = value
+        else:
+            properties = {node_id: {} for node_id, in cursor.execute(
+                f"SELECT id FROM graph_nodes WHERE id IN ({placeholders})", bound_ids,
+            )}
+        missing = next((node_id for node_id in ids if node_id not in properties), None)
+        if missing is not None:
+            raise _missing_node(missing)
+        return {node_id: properties[node_id] for node_id in ids}
 
     def delete_property(self, node_id: int, key: str) -> None:
         self._require_node(node_id, cursor=self._connection.cursor())

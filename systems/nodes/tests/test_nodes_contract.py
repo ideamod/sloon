@@ -305,6 +305,89 @@ def test_selective_many_returns_only_existing_requested_properties(nodes: Nodes)
     }
 
 
+def test_get_uses_one_statement_for_values_defaults_and_missing_nodes(tmp_path: Path) -> None:
+    connection, store = _open(tmp_path / "workspace.db")
+    with closing(connection):
+        empty = store.create_node()
+        populated = store.create_node(title="")
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+
+        assert store.get(populated, "title", "fallback") == ""
+        assert len(statements) == 1
+        statements.clear()
+        assert store.get(empty, "title", "fallback") == "fallback"
+        assert len(statements) == 1
+        statements.clear()
+        with pytest.raises(PropertyNotFoundError):
+            store.get(empty, "title")
+        assert len(statements) == 1
+        statements.clear()
+        with pytest.raises(NodeNotFoundError):
+            store.get(populated + 1, "title", "fallback")
+        assert len(statements) == 1
+
+
+def test_get_preserves_missing_node_precedence_over_invalid_property_input(nodes: Nodes) -> None:
+    existing = nodes.create_node()
+    for key, default in (("", "fallback"), ("title", 42)):
+        with pytest.raises(NodeNotFoundError):
+            nodes.get(existing + 1, key, default)
+        with pytest.raises(NodesError) as error:
+            nodes.get(existing, key, default)
+        assert type(error.value) is NodesError
+
+
+def test_get_all_uses_one_statement_and_distinguishes_empty_from_missing(tmp_path: Path) -> None:
+    connection, store = _open(tmp_path / "workspace.db")
+    with closing(connection):
+        empty = store.create_node()
+        populated = store.create_node(title="Title", note="")
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+
+        assert list(store.get_all(populated).items()) == [("note", ""), ("title", "Title")]
+        assert len(statements) == 1
+        statements.clear()
+        assert store.get_all(empty) == {}
+        assert len(statements) == 1
+        statements.clear()
+        with pytest.raises(NodeNotFoundError):
+            store.get_all(populated + 1)
+        assert len(statements) == 1
+
+
+def test_get_many_uses_one_statement_for_nonempty_id_lists(tmp_path: Path) -> None:
+    connection, store = _open(tmp_path / "workspace.db")
+    with closing(connection):
+        empty = store.create_node()
+        unrequested = store.create_node(note="Unrequested")
+        populated = store.create_node(title="")
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+
+        ids = [populated, empty, unrequested, populated]
+        assert list(store.get_many(ids, ["title", "title", "absent"]).items()) == [
+            (populated, {"title": ""}), (empty, {}), (unrequested, {}),
+        ]
+        assert len(statements) == 1
+        statements.clear()
+        assert list(store.get_many(ids, []).items()) == [
+            (populated, {}), (empty, {}), (unrequested, {}),
+        ]
+        assert len(statements) == 1
+        statements.clear()
+        missing = populated + 2
+        with pytest.raises(NodeNotFoundError, match=f"node does not exist: {missing}$"):
+            store.get_many([populated, missing, missing - 1, missing], ["title"])
+        assert len(statements) == 1
+        statements.clear()
+        assert store.get_many([], ["title"]) == {}
+        with pytest.raises(NodesError, match="non-empty string"):
+            store.get_many([], [""])
+        assert statements == []
+
+
 def test_create_validation_is_atomic(nodes: Nodes) -> None:
     with pytest.raises(ValueError, match="string"):
         nodes.create_node(title="not inserted", invalid=3)  # type: ignore[arg-type]
