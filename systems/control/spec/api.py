@@ -46,7 +46,7 @@ Terminal interaction contract:
   Enter selects it through ``select_node``, and Escape cancels without changing
   selection. Empty or whitespace-only queries never list every node.
 - The terminal interface continuously displays a compact, read-only panel. Its
-  first region is the latest Control status message, visually separated from
+  first region is the latest Control status message, immediately above the
   selected-node information. Use restrained semantic styling for successful,
   warning, and error results.
 - Selected-node information starts with ``SELECTED NODE`` and its ID, followed
@@ -60,9 +60,9 @@ Terminal interaction contract:
   lines exist. This truncation is presentation-only and must not modify note
   data. Render empty title, param, note, and tags values unobtrusively.
 - The panel scrolls when its content is longer than the viewport.
-- Use one thin, dim horizontal rule after the Control status message, one after
-  the selected-node header metadata, one between PARAM and NOTE, and one
-  between NOTE and TAGS. Each rule spans the currently available content
+- Within the selected-node information, use one thin, dim horizontal rule after
+  the header metadata, one between PARAM and NOTE, and one between NOTE and
+  TAGS. Each rule spans the currently available content
   width, updates after terminal resize, and remains at least one cell wide in
   a narrow terminal. Do not render adjacent duplicate rules or add blank lines
   around them.

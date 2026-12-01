@@ -1434,52 +1434,29 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
             "SELECTED NODE  #12\n—\nvoid  ● none  WEIGHT  0  H_WEIGHT  0\nPARAM\n—\nNOTE\n—\nTAGS\n—",
         )
 
-    async def test_section_separators_follow_terminal_width(self) -> None:
+    async def test_panel_follows_status_directly_and_its_rules_resize(self) -> None:
         control = Mock()
         control.get_selected_info.return_value = selected_info(4, type="text", param="body", title="Title", status="none", note="Note")
         app = ControlApp(control)
 
         async with app.run_test() as pilot:
-            await pilot.resize_terminal(18, 30)
-            await pilot.pause(0.2)
-            narrow_status_rule = str(
-                app.query_one("#status-separator", Static).render()
-            )
-            narrow_content = str(
-                app.query_one("#selected-node-info", Static).render()
-            )
-            narrow_node_rules = [
-                line
-                for line in narrow_content.splitlines()
-                if line and set(line) == {"─"}
-            ]
+            status = app.query_one("#status", Static)
+            scroll = app.query_one("#selected-node-scroll", VerticalScroll)
+            panel = app.query_one("#selected-node-info", Static)
+            self.assertEqual(str(status.render()), "Ready")
+            self.assertFalse(app.query("#status-separator"))
 
-            await pilot.resize_terminal(38, 30)
-            await pilot.pause(0.2)
-            wide_status_rule = str(
-                app.query_one("#status-separator", Static).render()
-            )
-            wide_content = str(
-                app.query_one("#selected-node-info", Static).render()
-            )
-            wide_node_rules = [
-                line
-                for line in wide_content.splitlines()
-                if line and set(line) == {"─"}
-            ]
-
-        self.assertEqual(len(narrow_node_rules), 3)
-        self.assertEqual(len(wide_node_rules), 3)
-        self.assertTrue(narrow_status_rule)
-        self.assertEqual(
-            narrow_node_rules,
-            [narrow_status_rule, narrow_status_rule, narrow_status_rule],
-        )
-        self.assertEqual(
-            wide_node_rules,
-            [wide_status_rule, wide_status_rule, wide_status_rule],
-        )
-        self.assertGreater(len(wide_status_rule), len(narrow_status_rule))
+            for width in (18, 38):
+                with self.subTest(width=width):
+                    await pilot.resize_terminal(width, 30)
+                    await pilot.pause(0.2)
+                    self.assertEqual(status.region.bottom, scroll.region.y)
+                    rules = [
+                        line
+                        for line in str(panel.render()).splitlines()
+                        if line and set(line) == {"─"}
+                    ]
+                    self.assertEqual(rules, ["─" * (width - 2)] * 3)
 
     async def test_status_message_uses_semantic_presentation(self) -> None:
         control = Mock()

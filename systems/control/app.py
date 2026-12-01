@@ -48,8 +48,7 @@ class ControlApp(App[None]):
     ]
 
     CSS = """
-    #status, #status-separator, #selected-node-info, #search-results,
-    #node-command {
+    #status, #selected-node-info, #search-results, #node-command {
         width: 100%;
         height: auto;
         padding: 0 1;
@@ -57,10 +56,6 @@ class ControlApp(App[None]):
     #status {
         color: $text-muted;
         background: $surface;
-    }
-    #status-separator {
-        height: 1;
-        color: $text-disabled;
     }
     #status.status-success { color: $success; }
     #status.status-warning { color: $warning; }
@@ -88,7 +83,6 @@ class ControlApp(App[None]):
             classes="status-neutral",
             markup=False,
         )
-        yield Static("─", id="status-separator", markup=False)
         with VerticalScroll(id="selected-node-scroll", can_focus=False):
             yield Static(
                 self._format_selected_node(None, 1),
@@ -110,11 +104,7 @@ class ControlApp(App[None]):
         info = self._control.get_selected_info()
         if not isinstance(info, NodeInfo):
             info = None
-        separator_width = max(1, self.size.width - 2)
-        separator = "─" * separator_width
-        for rule in self.query("#status-separator"):
-            rule.update(Text(separator, style="dim"))
-        content = self._format_selected_node(info, separator_width)
+        content = self._format_selected_node(info, self.size.width - 2)
         for panel in self.query("#selected-node-info"):
             if panel.content != content:
                 panel.update(content)
