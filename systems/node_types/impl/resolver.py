@@ -6,10 +6,16 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import pkgutil
 import sys
+from threading import RLock
 from types import ModuleType
 
 from ..spec.api import NodeType
 from . import types as types_package
+
+
+_registry: dict[str, NodeType] | None = None
+_registry_lock = RLock()
+_initializing_registry = False
 
 
 def _load_user_package(directory: Path) -> ModuleType:
@@ -78,12 +84,31 @@ def _discover_node_types() -> dict[str, NodeType]:
     return discovered
 
 
+def _get_registry() -> dict[str, NodeType]:
+    global _registry, _initializing_registry
+    if _registry is not None:
+        return _registry
+
+    with _registry_lock:
+        if _registry is not None:
+            return _registry
+        if _initializing_registry:
+            raise RuntimeError("Node Type registry requested during its own initialization")
+
+        _initializing_registry = True
+        try:
+            _registry = _discover_node_types()
+            return _registry
+        finally:
+            _initializing_registry = False
+
+
 def resolve_node_type(type_name: str) -> NodeType:
     """Resolve the node type with the requested identifier."""
-    discovered = _discover_node_types()
-    if type_name in discovered:
-        return discovered[type_name]
+    registry = _get_registry()
+    if type_name in registry:
+        return registry[type_name]
     try:
-        return discovered["void"]
+        return registry["void"]
     except KeyError as error:
         raise RuntimeError("Void node type is not available") from error

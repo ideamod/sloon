@@ -1,17 +1,21 @@
 """Contract tests for the public resolver and built-in node types."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import textwrap
+from threading import Barrier, Event
 from unittest.mock import Mock
 
 import pytest
 
 from systems import sessions
 from systems.node_types import NodeContext, NodePresentationError, NodeRender, resolve_node_type
+from systems.node_types.impl import resolver
 from systems.nodes import Nodes
 
 
@@ -134,6 +138,88 @@ def test_user_package_and_builtin_resolve_through_same_api(user_type_packages, c
     assert resolve_node_type("text").type == "text"
     assert resolve_node_type("custom") is resolve_node_type("void")
     assert resolve_node_type("unknown") is resolve_node_type("void")
+
+
+def test_registry_discovers_once_and_package_changes_require_restart(
+    user_type_packages, monkeypatch,
+) -> None:
+    modified = user_type_packages("modified", CUSTOM_TYPE)
+    removed = user_type_packages("removed", CUSTOM_TYPE.replace('"Custom"', '"Removed"'))
+    discover = Mock(wraps=resolver._discover_node_types)
+    monkeypatch.setattr(resolver, "_discover_node_types", discover)
+
+    text = resolve_node_type("text")
+    custom = resolve_node_type("Custom")
+    old_type = resolve_node_type("Removed")
+    void = resolve_node_type("void")
+    assert resolve_node_type("unknown") is void
+
+    user_type_packages("added", CUSTOM_TYPE.replace('"Custom"', '"Added"'))
+    (modified / "__init__.py").write_text(
+        textwrap.dedent(CUSTOM_TYPE.replace('"Custom"', '"Modified"')), encoding="utf-8",
+    )
+    (removed / "__init__.py").unlink()
+
+    assert resolve_node_type("text") is text
+    assert resolve_node_type("Custom") is custom
+    assert resolve_node_type("Removed") is old_type
+    assert resolve_node_type("Added") is void
+    assert resolve_node_type("Modified") is void
+    discover.assert_called_once_with()
+
+    subprocess.run(
+        [sys.executable, "-B", "-c", textwrap.dedent("""
+            from systems.node_types import resolve_node_type
+
+            assert resolve_node_type("Added").type == "Added"
+            assert resolve_node_type("Modified").type == "Modified"
+            assert resolve_node_type("Custom").type == "void"
+            assert resolve_node_type("Removed").type == "void"
+        """)],
+        check=True,
+        cwd=Path(__file__).resolve().parents[3],
+    )
+
+
+def test_concurrent_first_lookups_share_registry_initialization(monkeypatch) -> None:
+    start = Barrier(4)
+    discover_started = Event()
+    finish_discovery = Event()
+    original_discover = resolver._discover_node_types
+
+    def discover():
+        discover_started.set()
+        assert finish_discovery.wait(timeout=5)
+        return original_discover()
+
+    def lookup(identifier):
+        start.wait(timeout=5)
+        return resolve_node_type(identifier).type
+
+    discover_once = Mock(side_effect=discover)
+    monkeypatch.setattr(resolver, "_discover_node_types", discover_once)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(lookup, identifier)
+            for identifier in ("text", "file", "void", "missing")
+        ]
+        assert discover_started.wait(timeout=5)
+        finish_discovery.set()
+        assert [future.result(timeout=5) for future in futures] == ["text", "file", "void", "void"]
+
+    discover_once.assert_called_once_with()
+
+
+def test_failed_registry_initialization_does_not_publish_partial_results(user_type_packages) -> None:
+    broken = user_type_packages("broken", 'raise RuntimeError("sentinel import failure")')
+
+    with pytest.raises(RuntimeError, match="sentinel import failure"):
+        resolve_node_type("text")
+
+    (broken / "__init__.py").unlink()
+    user_type_packages("custom", CUSTOM_TYPE)
+    assert resolve_node_type("Custom").type == "Custom"
+    assert resolve_node_type("text").type == "text"
 
 
 def test_missing_user_directory_is_allowed(isolated_home) -> None:

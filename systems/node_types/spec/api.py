@@ -121,8 +121,9 @@ def resolve_node_type(type_name: str) -> NodeType:
     """Resolve a node type by its string identifier.
 
     Discovery:
-        Discover immediate Python packages in systems/node_types/impl/types/
-        and ~/.sloon/types/. A missing user directory is allowed.
+        On the first registry access, discover and validate immediate Python
+        packages in systems/node_types/impl/types/ and ~/.sloon/types/.
+        A missing user directory is allowed.
 
         Each package exports an object named `node_type` from its __init__.py.
         The object implements the NodeType protocol and its `type` attribute
@@ -132,7 +133,8 @@ def resolve_node_type(type_name: str) -> NodeType:
         ``execute``, and ``get_agent_input`` methods.
 
         User packages require no registration, repository changes, or
-        reinstallation. Changes take effect on the next application launch.
+        reinstallation. Adding, removing, or modifying a Node Type requires
+        restarting the process.
 
     Matching:
         Compare type identifiers exactly, case-sensitively.
@@ -148,9 +150,14 @@ def resolve_node_type(type_name: str) -> NodeType:
         Resolution must not call render(), execute(), or get_agent_input().
         Resolution must not modify Nodes.
 
-    Caching:
-        Implementations may be discovered once and cached for
-        subsequent resolutions.
+    Registry lifetime:
+        Reuse the successfully initialized registry for the rest of the
+        process lifetime. Subsequent lookups do not scan directories, load
+        packages, or revalidate implementations. Failed initialization does
+        not publish a registry.
+
+        The registry stores implementations only. It does not cache results
+        from render(), execute(), or get_agent_input().
     """
     ...
 
