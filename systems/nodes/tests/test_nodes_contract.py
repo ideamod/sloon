@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 
@@ -74,6 +76,88 @@ def test_constructor_uses_borrowed_connection_and_requires_foreign_keys(
             Nodes(disabled)
     finally:
         disabled.close()
+
+
+def test_operations_execute_no_connection_probe_sql(tmp_path: Path) -> None:
+    connection, store = _open(tmp_path / "workspace.db")
+    with closing(connection):
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+        assert store.get_many([], ["title"]) == {}
+        assert statements == []
+
+        with store.transaction():
+            first = store.create_node(title="First")
+            second = store.create_node()
+            assert store.node_exists(first)
+            assert store.get(first, "title") == "First"
+            store.set(second, "title", "Second")
+            assert store.get_all(second) == {"title": "Second"}
+            assert store.get_many([first], ["title"]) == {first: {"title": "First"}}
+            store.connect(first, second)
+            assert store.list_nodes() == [first, second]
+            assert store.inputs(second) == [first]
+            assert store.outputs(first) == [second]
+            assert store.list_edges() == [(first, second)]
+            store.disconnect(first, second)
+            store.delete_property(second, "title")
+            store.delete_node(second)
+
+        assert "SELECT 1" not in statements
+        assert f"SELECT 1 FROM graph_nodes WHERE id = {first}" in statements
+
+
+@pytest.mark.parametrize(("method", "args"), [
+    ("list_nodes", ()),
+    ("list_edges", ()),
+    ("create_node", ()),
+    ("delete_node", (0,)),
+    ("node_exists", (0,)),
+    ("get", (0, "title")),
+    ("set", (0, "title", "value")),
+    ("get_all", (1,)),
+    ("get_many", ([], [])),
+    ("get_many", ([], [""])),
+    ("get_many", ([0], ["title"])),
+    ("delete_property", (0, "title")),
+    ("connect", (0, 1)),
+    ("disconnect", (0, 1)),
+    ("inputs", (0,)),
+    ("outputs", (0,)),
+])
+def test_operations_preserve_closed_connection_errors(
+    tmp_path: Path, method: str, args: tuple,
+) -> None:
+    connection, store = _open(tmp_path / "workspace.db")
+    connection.close()
+
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        getattr(store, method)(*args)
+
+
+def test_get_all_validates_invalid_id_before_using_closed_connection(tmp_path: Path) -> None:
+    connection, store = _open(tmp_path / "workspace.db")
+    connection.close()
+
+    with pytest.raises(NodesError, match="positive integer"):
+        store.get_all(0)
+
+
+def test_closed_connection_rejects_transaction_entry(tmp_path: Path) -> None:
+    connection, store = _open(tmp_path / "workspace.db")
+    connection.close()
+
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        with store.transaction():
+            pytest.fail("A closed connection must not enter the transaction body")
+
+
+def test_empty_get_many_checks_connection_thread(tmp_path: Path) -> None:
+    connection, store = _open(tmp_path / "workspace.db")
+    with closing(connection), ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(store.get_many, [], [])
+        with pytest.raises(sqlite3.ProgrammingError, match="same thread"):
+            future.result(timeout=5)
 
 
 def test_constructor_creates_only_current_tables_and_ignores_other_tables(

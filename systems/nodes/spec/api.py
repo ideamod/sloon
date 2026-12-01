@@ -39,7 +39,8 @@ class Nodes:
     enforcement enabled. Nodes creates its three current tables when necessary
     and does not inspect, version, repair, or migrate historical schemas. It
     never opens or closes the connection. Instances are intended for use in
-    the connection's thread.
+    the connection's thread. Calls that reach the connection propagate
+    SQLite's closed-connection error, including ``get_many()`` with no node IDs.
 
     IDs are positive, monotonically allocated SQLite AUTOINCREMENT values.
     IDs belonging to committed nodes are never reused, including after node

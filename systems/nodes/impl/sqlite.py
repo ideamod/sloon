@@ -84,26 +84,24 @@ class Nodes:
         self._transaction_depth = 0
         _configure_schema(connection)
 
-    def _require_open(self) -> None:
-        self._connection.execute("SELECT 1")
-
     def _commit(self, transaction_was_active: bool) -> None:
         if self._transaction_depth == 0 and not transaction_was_active:
             self._connection.commit()
 
-    def _require_node(self, node_id: int) -> None:
-        row = self._connection.execute(
+    def _require_node(self, node_id: int, *, cursor: sqlite3.Cursor | None = None) -> None:
+        database = self._connection if cursor is None else cursor
+        row = database.execute(
             "SELECT 1 FROM graph_nodes WHERE id = ?", (_bind_node_id(node_id),)
         ).fetchone()
         if row is None:
             raise _missing_node(node_id)
 
     def create_node(self, **fields: str) -> int:
-        self._require_open()
+        cursor = self._connection.cursor()
         transaction_was_active = self._connection.in_transaction
         prepared = [(_key(key), _value(value)) for key, value in fields.items()]
         try:
-            cursor = self._connection.execute("INSERT INTO graph_nodes DEFAULT VALUES")
+            cursor.execute("INSERT INTO graph_nodes DEFAULT VALUES")
             node_id = cursor.lastrowid
             if node_id is None:
                 raise sqlite3.DatabaseError("SQLite did not generate a node ID")
@@ -117,24 +115,21 @@ class Nodes:
             raise
 
     def delete_node(self, node_id: int) -> None:
-        self._require_open()
+        cursor = self._connection.cursor()
         transaction_was_active = self._connection.in_transaction
-        self._connection.execute("DELETE FROM graph_nodes WHERE id = ?", (_bind_node_id(node_id),))
+        cursor.execute("DELETE FROM graph_nodes WHERE id = ?", (_bind_node_id(node_id),))
         self._commit(transaction_was_active)
 
     def node_exists(self, node_id: int) -> bool:
-        self._require_open()
-        return self._connection.execute(
+        return self._connection.cursor().execute(
             "SELECT 1 FROM graph_nodes WHERE id = ?", (_bind_node_id(node_id),)
         ).fetchone() is not None
 
     def list_nodes(self) -> list[int]:
-        self._require_open()
         return [row[0] for row in self._connection.execute("SELECT id FROM graph_nodes ORDER BY id")]
 
     def get(self, node_id: int, key: str, default: Any = _MISSING) -> str:
-        self._require_open()
-        self._require_node(node_id)
+        self._require_node(node_id, cursor=self._connection.cursor())
         name = _key(key)
         if default is not _MISSING:
             _value(default)
@@ -156,8 +151,7 @@ class Nodes:
         )
 
     def set(self, node_id: int, key: str, value: str) -> None:
-        self._require_open()
-        self._require_node(node_id)
+        self._require_node(node_id, cursor=self._connection.cursor())
         transaction_was_active = self._connection.in_transaction
         self._set_existing(node_id, _key(key), _value(value))
         self._commit(transaction_was_active)
@@ -173,13 +167,14 @@ class Nodes:
     def get_many(
         self, node_ids: list[int], keys: list[str]
     ) -> dict[int, dict[str, str]]:
-        self._require_open()
+        # Acquire the cursor before validation, even when there are no IDs to query.
+        cursor = self._connection.cursor()
         ids = list(dict.fromkeys(_node_id(node_id) for node_id in node_ids))
         requested = list(dict.fromkeys(_key(key) for key in keys))
         if not ids:
             return {}
         placeholders = ",".join("?" for _ in ids)
-        existing = {row[0] for row in self._connection.execute(
+        existing = {row[0] for row in cursor.execute(
             f"SELECT id FROM graph_nodes WHERE id IN ({placeholders})",
             [_bind_node_id(node_id) for node_id in ids],
         )}
@@ -199,8 +194,7 @@ class Nodes:
         return result
 
     def delete_property(self, node_id: int, key: str) -> None:
-        self._require_open()
-        self._require_node(node_id)
+        self._require_node(node_id, cursor=self._connection.cursor())
         transaction_was_active = self._connection.in_transaction
         name = _key(key)
         self._connection.execute(
@@ -209,8 +203,7 @@ class Nodes:
         self._commit(transaction_was_active)
 
     def connect(self, source: int, target: int) -> None:
-        self._require_open()
-        self._require_node(source)
+        self._require_node(source, cursor=self._connection.cursor())
         self._require_node(target)
         transaction_was_active = self._connection.in_transaction
         self._connection.execute(
@@ -220,37 +213,33 @@ class Nodes:
         self._commit(transaction_was_active)
 
     def disconnect(self, source: int, target: int) -> None:
-        self._require_open()
+        cursor = self._connection.cursor()
         transaction_was_active = self._connection.in_transaction
-        self._connection.execute(
+        cursor.execute(
             "DELETE FROM graph_edges WHERE source_id = ? AND target_id = ?",
             (_bind_node_id(source), _bind_node_id(target)),
         )
         self._commit(transaction_was_active)
 
     def inputs(self, node_id: int) -> list[int]:
-        self._require_open()
-        return [row[0] for row in self._connection.execute(
+        return [row[0] for row in self._connection.cursor().execute(
             "SELECT source_id FROM graph_edges WHERE target_id = ? ORDER BY source_id",
             (_bind_node_id(node_id),),
         )]
 
     def outputs(self, node_id: int) -> list[int]:
-        self._require_open()
-        return [row[0] for row in self._connection.execute(
+        return [row[0] for row in self._connection.cursor().execute(
             "SELECT target_id FROM graph_edges WHERE source_id = ? ORDER BY target_id",
             (_bind_node_id(node_id),),
         )]
 
     def list_edges(self) -> list[tuple[int, int]]:
-        self._require_open()
         return list(self._connection.execute(
             "SELECT source_id, target_id FROM graph_edges ORDER BY source_id, target_id"
         ))
 
     @contextmanager
     def transaction(self) -> Iterator["Nodes"]:
-        self._require_open()
         depth = self._transaction_depth
         savepoint = f"nodes_transaction_{depth}"
         owns_transaction = depth == 0 and not self._connection.in_transaction
