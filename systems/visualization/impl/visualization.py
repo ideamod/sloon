@@ -7,14 +7,19 @@ from pathlib import Path
 import re
 from typing import Callable, Mapping
 
+from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
-from rich.cells import cell_len, get_character_cell_size
+from rich.cells import cell_len, get_character_cell_size, split_graphemes
 from textual.app import App, ComposeResult
+from textual.color import Color
 from textual.containers import ScrollableContainer
 from textual.geometry import Region
+from textual.strip import Strip
 from textual.widget import Widget
 
+from systems.free_layout.edge_routing import EdgeRoute, NodeBounds, Point, route_edges
+from systems.free_layout.logical_layout import FreeLogicalLayout, NodeCoordinates, calculate_free_layout
 from systems.geometry import calculate_geometry
 from systems.geometry.spec.api import GeometryAPI
 from systems.geometry.spec.schema import Geometry, Rect, Size
@@ -24,7 +29,9 @@ from systems.mind_map.logical_layout.spec.api import MindMapLogicalLayoutAPI
 from systems.mind_map.logical_layout.spec.schema import ComponentLayout, MindMapLogicalLayout
 from systems.nodes import Nodes
 from systems.node_types.spec.api import NodeContext, NodeRender, NodeType
-from systems.mind_map.projection import DisplayForest, MindMapProjection, calculate_mind_map_projection
+from systems.mind_map.projection import (
+    DisplayForest, MindMapProjection, calculate_mind_map_projection, filter_container_graph,
+)
 
 
 _THEME_PATH = Path(__file__).resolve().parents[1] / "config" / "theme.yaml"
@@ -34,8 +41,23 @@ _NODE_COLOR_KEYS = frozenset(
     f"node-color-{color}"
     for color in ("green", "red", "blue", "white", "gray", "orange", "yellow")
 )
-_OPTIONAL_THEME_KEYS = _NODE_COLOR_KEYS | {
+_NODE_PALETTE_KEYS = _NODE_COLOR_KEYS | {
     f"{key}-selected" for key in _NODE_COLOR_KEYS
+}
+_OPTIONAL_THEME_KEYS = _NODE_PALETTE_KEYS | {f"free-{key}" for key in _NODE_PALETTE_KEYS} | {
+    "free-node-color-default", "free-selection-color",
+}
+_COMPACT_TITLE_OFFSET = 3
+_COMPACT_TRAILING_WIDTH = 5
+_COMPACT_MIN_WIDTH = _COMPACT_TITLE_OFFSET + _COMPACT_TRAILING_WIDTH
+_COMPACT_ERROR_STYLE = Style(color="#FFFFFF", bgcolor="#AB253C", bold=True)
+_COLLISION_BACKGROUND = "#FF0000"
+_COLLISION_FOREGROUND = "#000000"
+_COMPACT_STATUS_SYMBOLS = {"progress": "◌", "success": "✓", "warning": "!", "failure": "×"}
+_COMPACT_TYPE_SYMBOLS = {
+    "agent": "@", "ai-runner": "✦", "cmd": "$", "cmd-session": "#", "cmd-terminal": ">",
+    "container": "▣", "copy": "≡", "external_node": "↗", "file": "▤", "link": "∞",
+    "prompt_builder": "⊕", "sloon-link-tmux": "⇄", "text": "¶", "void": "·",
 }
 
 
@@ -86,7 +108,7 @@ class _Snapshot:
     raw_edges: tuple[tuple[int, int], ...]
     nodes: tuple[int, ...]
     edges: tuple[tuple[int, int], ...]
-    forest: DisplayForest
+    forest: DisplayForest | None
     omitted_node_ids: frozenset[int]
     indicator_nodes: frozenset[int]
     selected_node: int | None
@@ -95,26 +117,35 @@ class _Snapshot:
     show_node_ids: bool
     titles: Mapping[int, str]
     border_styles: Mapping[int, str]
+    type_symbols: Mapping[int, str]
     statuses: Mapping[int, str]
     colors: Mapping[int, str]
     wrapped_titles: Mapping[int, tuple[str, ...]]
     rectangles: Mapping[int, Rect]
     width: int
     height: int
-    logical_layout: MindMapLogicalLayoutAPI
+    logical_layout: MindMapLogicalLayoutAPI | FreeLogicalLayout
+    free_coordinates: tuple[NodeCoordinates, ...]
+    collision_nodes: frozenset[int]
+    free_routes: tuple[EdgeRoute, ...]
+    canvas: Region
 
 
 @dataclass(frozen=True, slots=True)
 class _ReadState:
     raw_nodes: list[int]
     raw_edges: list[tuple[int, int]]
-    projection: MindMapProjection
+    nodes: tuple[int, ...]
+    projection: MindMapProjection | None
+    free_coordinates: tuple[NodeCoordinates, ...]
+    collision_nodes: frozenset[int]
     selected_node: int | None
     node_width: int
     node_height: int
     show_node_ids: bool
     titles: dict[int, str]
     border_styles: dict[int, str]
+    type_symbols: dict[int, str]
     statuses: dict[int, str]
     colors: dict[int, str]
 
@@ -178,9 +209,12 @@ def _read_presentations(
     nodes: Nodes,
     node_type_resolver: Callable[[str], NodeType],
     workspace_path: Path,
-) -> tuple[dict[int, str], dict[int, str], dict[int, str], dict[int, str]]:
+    *,
+    compact: bool,
+) -> tuple[dict[int, str], dict[int, str], dict[int, str], dict[int, str], dict[int, str]]:
     titles: dict[int, str] = {}
     border_styles: dict[int, str] = {}
+    type_symbols: dict[int, str] = {}
     statuses: dict[int, str] = {}
     colors: dict[int, str] = {}
     for node_id in node_ids:
@@ -218,25 +252,40 @@ def _read_presentations(
             title = _TITLE_CONTROLS.sub("", presentation.title)
         titles[node_id] = title
         border_styles[node_id] = presentation.border_style
+        if compact:
+            resolved_type = getattr(node_type, "type", "void")
+            type_symbols[node_id] = _COMPACT_TYPE_SYMBOLS.get(resolved_type, "·")
         statuses[node_id] = status if status in _STATUS_STYLES else "none"
         colors[node_id] = properties.get("color", "")
-    return titles, border_styles, statuses, colors
+    return titles, border_styles, type_symbols, statuses, colors
 
 
-def _project_mind_map(
-    nodes: Nodes,
-    graph_ui: GraphUIAPI,
-    raw_nodes: list[int],
-    raw_edges: list[tuple[int, int]],
-    collapsed_node_ids: set[int],
-) -> MindMapProjection:
-    return calculate_mind_map_projection(
-        raw_nodes,
-        raw_edges,
-        collapsed_node_ids,
-        nodes.get_many(raw_nodes, ["type", "container_id", "weight", "h_weight"]),
-        graph_ui.get_active_container_id(),
-    )
+def _read_free_coordinates(nodes: Nodes, members: list[int]) -> tuple[NodeCoordinates, ...]:
+    properties = nodes.get_many(members, ["free_x", "free_y"])
+    coordinates = []
+    for node in sorted(members):
+        try:
+            cell = (int(properties[node]["free_x"]), int(properties[node]["free_y"]))
+        except (KeyError, ValueError):
+            cell = (0, 0)
+        coordinates.append(NodeCoordinates(node, *cell))
+    return tuple(coordinates)
+
+
+def _free_representatives(
+    coordinates: tuple[NodeCoordinates, ...], selected_node: int | None,
+) -> tuple[tuple[int, ...], frozenset[int]]:
+    occupants: dict[tuple[int, int], list[int]] = {}
+    for node in coordinates:
+        occupants.setdefault((node.x, node.y), []).append(node.node_id)
+    visible = []
+    collisions = set()
+    for nodes in occupants.values():
+        representative = selected_node if selected_node in nodes else min(nodes)
+        visible.append(representative)
+        if len(nodes) > 1:
+            collisions.add(representative)
+    return tuple(sorted(visible)), frozenset(collisions)
 
 
 def _read_dependency_state(
@@ -247,26 +296,41 @@ def _read_dependency_state(
 ) -> _ReadState:
     try:
         raw_nodes = _validate_node_ids(nodes.list_nodes())
-        raw_edges = _validate_edges(nodes.list_edges(), raw_nodes)
-        collapsed_node_ids = graph_ui.get_collapsed_node_ids()
-        visible = _project_mind_map(
-            nodes,
-            graph_ui,
-            raw_nodes,
-            raw_edges,
-            collapsed_node_ids,
+        membership = nodes.get_many(raw_nodes, ["type", "container_id"])
+        members, _, active_id = filter_container_graph(
+            raw_nodes, [], membership, graph_ui.get_active_container_id(),
         )
+        layout_id = graph_ui.get_container_layout(active_id)
+        projection = None
+        free_coordinates = ()
+        raw_edges = _validate_edges(nodes.list_edges(), raw_nodes)
+        if layout_id == "free":
+            free_coordinates = _read_free_coordinates(nodes, members)
+        else:
+            weights = nodes.get_many(raw_nodes, ["weight", "h_weight"])
+            projection = calculate_mind_map_projection(
+                raw_nodes, raw_edges, graph_ui.get_collapsed_node_ids(),
+                {node: {**membership[node], **weights[node]} for node in raw_nodes},
+                active_id,
+            )
         selected_node = graph_ui.get_selected_node()
+        if projection is None:
+            visible_nodes, collision_nodes = _free_representatives(free_coordinates, selected_node)
+        else:
+            visible_nodes, collision_nodes = projection.nodes, frozenset()
         node_width, node_height = _validate_dimensions(
             graph_ui.get_node_width(),
             graph_ui.get_node_height(),
         )
+        if projection is None:
+            node_width = max(node_width, _COMPACT_MIN_WIDTH)
         show_node_ids = _validate_show_node_ids(graph_ui.get_show_node_ids())
-        titles, border_styles, statuses, colors = _read_presentations(
-            list(visible.nodes),
+        titles, border_styles, type_symbols, statuses, colors = _read_presentations(
+            list(visible_nodes),
             nodes,
             node_type_resolver,
             workspace_path,
+            compact=projection is None,
         )
     except ValueError:
         raise
@@ -275,13 +339,17 @@ def _read_dependency_state(
     return _ReadState(
         raw_nodes=raw_nodes,
         raw_edges=raw_edges,
-        projection=visible,
+        nodes=visible_nodes,
+        projection=projection,
+        free_coordinates=free_coordinates,
+        collision_nodes=collision_nodes,
         selected_node=selected_node,
         node_width=node_width,
         node_height=node_height,
         show_node_ids=show_node_ids,
         titles=titles,
         border_styles=border_styles,
+        type_symbols=type_symbols,
         statuses=statuses,
         colors=colors,
     )
@@ -302,15 +370,7 @@ def measure_node_sizes(
     show_ids = _validate_show_node_ids(show_node_ids)
     for node_id in nodes:
         _read_properties(nodes_api, node_id)
-    if not nodes:
-        return {}
-    occupied_width = (
-        max(width, *(len(str(node_id)) for node_id in nodes))
-        if show_ids
-        else width
-    )
-    size = Size(occupied_width, height + (3 if show_ids else 2))
-    return {node_id: size for node_id in nodes}
+    return _fixed_sizes(nodes, width, height, show_ids)
 
 
 def _fixed_sizes(
@@ -318,16 +378,26 @@ def _fixed_sizes(
     node_width: int,
     node_height: int,
     show_node_ids: bool,
+    *,
+    compact: bool = False,
 ) -> dict[int, Size]:
     if not nodes:
         return {}
     occupied_width = (
         max(node_width, *(len(str(node)) for node in nodes))
-        if show_node_ids
+        if show_node_ids or compact
         else node_width
     )
-    size = Size(occupied_width, node_height + (3 if show_node_ids else 2))
+    height_extra = 1 if compact else (3 if show_node_ids else 2)
+    size = Size(occupied_width, node_height + height_extra)
     return {node: size for node in nodes}
+
+
+def _display_sizes(state: _ReadState) -> dict[int, Size]:
+    compact = state.projection is None
+    size_nodes = [node.node_id for node in state.free_coordinates] if compact else list(state.nodes)
+    sizes = _fixed_sizes(size_nodes, state.node_width, state.node_height, state.show_node_ids, compact=compact)
+    return {node: sizes[node] for node in state.nodes}
 
 
 def _layout_nodes(logical_layout: MindMapLogicalLayoutAPI) -> list[int]:
@@ -396,8 +466,15 @@ def _validated_rectangles(
     return rectangles, width, height
 
 
-def _fitting_prefix(text: str, cell_width: int) -> int:
+def _fitting_prefix(text: str, cell_width: int, *, compact: bool = False) -> int:
     used = 0
+    if compact:
+        spans, _ = split_graphemes(text)
+        for start, _, width in spans:
+            if used + width > cell_width:
+                return start
+            used += width
+        return len(text)
     for index, character in enumerate(text):
         width = get_character_cell_size(character)
         if used + width > cell_width:
@@ -410,18 +487,16 @@ def _pad_cells(text: str, width: int) -> str:
     return text + " " * max(0, width - cell_len(text))
 
 
-def _truncate_cells(text: str, width: int) -> str:
-    return text[: _fitting_prefix(text, width)]
-
-
-def _wrap_title(title: str, width: int, height: int) -> tuple[str, ...]:
+def _wrap_title(title: str, width: int, height: int, *, compact: bool = False) -> tuple[str, ...]:
+    if width == 0:
+        return ("",) * height
     remaining = _LINE_BREAKS.sub(" ", title)
     rows: list[str] = []
     for _ in range(height):
         if not remaining:
             rows.append(" " * width)
             continue
-        fit = _fitting_prefix(remaining, width)
+        fit = _fitting_prefix(remaining, width, compact=compact)
         if fit == len(remaining):
             line, remaining = remaining, ""
         else:
@@ -434,6 +509,9 @@ def _wrap_title(title: str, width: int, height: int) -> tuple[str, ...]:
             if boundary > 0:
                 line = remaining[:boundary].rstrip()
                 remaining = remaining[boundary:].lstrip()
+            elif compact and fit == 0:
+                spans, _ = split_graphemes(remaining)
+                line, remaining = "…", remaining[spans[0][1]:]
             else:
                 split = max(1, fit)
                 line, remaining = remaining[:split], remaining[split:]
@@ -441,70 +519,122 @@ def _wrap_title(title: str, width: int, height: int) -> tuple[str, ...]:
     if remaining and rows:
         visible = rows[-1].rstrip()
         if cell_len(visible) >= width:
-            visible = _truncate_cells(visible, width - 1)
+            visible = visible[:_fitting_prefix(visible, width - 1, compact=compact)]
         rows[-1] = _pad_cells(visible + "…", width)
     return tuple(rows)
 
 
+def _route_free_edges(
+    rectangles: Mapping[int, Rect], edges: tuple[tuple[int, int], ...],
+    node_width: int, node_height: int,
+) -> tuple[EdgeRoute, ...]:
+    if not edges:
+        return ()
+    bounds = {}
+    obstacle_id = min(rectangles) - 1
+    for node, rect in rectangles.items():
+        right = rect.x + rect.width - 1
+        separator_y = rect.y + node_height
+        bounds[node] = NodeBounds(right - node_width + 1, rect.y, right, separator_y - 1)
+        # IDs occupy only the right-aligned text cells. Reserve those cells
+        # even when hidden so toggling the display can reuse routes.
+        id_left = right - len(str(node)) + 1
+        bounds[obstacle_id] = NodeBounds(id_left, separator_y, right, separator_y)
+        obstacle_id -= 1
+    return tuple(route for route in route_edges(bounds, edges) if route.points is not None)
+
+
+def _canvas_bounds(width: int, height: int, routes: tuple[EdgeRoute, ...]) -> Region:
+    left = top = 0
+    right, bottom = max(1, width), max(1, height)
+    for route in routes:
+        for x, y in route.points or ():
+            left, top = min(left, x), min(top, y)
+            right, bottom = max(right, x + 1), max(bottom, y + 1)
+    return Region(left - 2, top - 1, right - left + 4, bottom - top + 2)
+
+
 def _make_snapshot(
-    *,
-    raw_nodes: list[int],
-    raw_edges: list[tuple[int, int]],
-    projection: MindMapProjection,
-    selected_node: int | None,
-    node_width: int,
-    node_height: int,
-    show_node_ids: bool,
-    titles: dict[int, str],
-    border_styles: dict[int, str],
-    statuses: dict[int, str],
-    colors: dict[int, str],
-    logical_layout: MindMapLogicalLayoutAPI,
+    state: _ReadState,
+    logical_layout: MindMapLogicalLayoutAPI | FreeLogicalLayout,
     geometry: GeometryAPI,
+    previous: _Snapshot | None = None,
 ) -> _Snapshot:
-    nodes = list(projection.nodes)
-    indicator_nodes = projection.collapsed_branch_ids
+    projection = state.projection
+    compact = projection is None
+    nodes = list(state.nodes)
+    indicator_nodes = projection.collapsed_branch_ids if projection else frozenset()
+    selected_node = state.selected_node
     if type(selected_node) is not int and selected_node is not None:
         raise ValueError("selected node must be an integer or None")
-    if indicator_nodes and node_width < 6:
+    if indicator_nodes and state.node_width < 6:
         raise ValueError(
             "node_width must be at least 6 for a collapsed-node indicator"
         )
-    layout_nodes = _layout_nodes(logical_layout)
-    if set(layout_nodes) != set(nodes) or len(layout_nodes) != len(nodes):
+    if isinstance(logical_layout, FreeLogicalLayout):
+        layout_nodes = [placement.node_id for placement in logical_layout.placements]
+        expected = {coordinate.node_id for coordinate in state.free_coordinates}
+    else:
+        layout_nodes = _layout_nodes(logical_layout)
+        expected = set(nodes)
+    visible_ids = set(nodes)
+    if set(layout_nodes) != expected or len(layout_nodes) != len(expected):
         raise ValueError("layout must contain exactly the graph nodes")
-    show_ids = _validate_show_node_ids(show_node_ids)
-    sizes = _fixed_sizes(nodes, node_width, node_height, show_ids)
+    sizes = _display_sizes(state)
     rectangles, width, height = _validated_rectangles(geometry, nodes, sizes)
+    if projection is not None:
+        edges = projection.edges
+        free_routes = ()
+        canvas = Region(0, 0, width, height)
+    else:
+        edges = tuple(sorted(
+            (source, target) for source, target in state.raw_edges
+            if source in visible_ids and target in visible_ids
+        ))
+        if previous is not None and previous.forest is None and (
+            previous.edges == edges and previous.rectangles == rectangles
+            and previous.node_width == state.node_width and previous.node_height == state.node_height
+        ):
+            free_routes = previous.free_routes
+            canvas = previous.canvas
+        else:
+            free_routes = _route_free_edges(rectangles, edges, state.node_width, state.node_height)
+            canvas = _canvas_bounds(width, height, free_routes)
     wrapped = {
         node: _wrap_title(
-            titles[node],
-            node_width - (5 if node in indicator_nodes else 2),
-            node_height,
+            state.titles[node],
+            state.node_width - (_COMPACT_MIN_WIDTH if compact else (5 if node in indicator_nodes else 2)),
+            state.node_height,
+            compact=compact,
         )
         for node in nodes
     }
     return _Snapshot(
-        tuple(raw_nodes),
-        tuple(raw_edges),
-        projection.nodes,
-        projection.edges,
-        projection.visible_forest,
-        projection.omitted_node_ids,
+        tuple(state.raw_nodes),
+        tuple(state.raw_edges),
+        state.nodes,
+        edges,
+        projection.visible_forest if projection else None,
+        projection.omitted_node_ids if projection else frozenset(),
         indicator_nodes,
-        selected_node if selected_node in set(nodes) else None,
-        node_width,
-        node_height,
-        show_ids,
-        dict(titles),
-        dict(border_styles),
-        dict(statuses),
-        dict(colors),
+        selected_node if selected_node in visible_ids else None,
+        state.node_width,
+        state.node_height,
+        state.show_node_ids,
+        dict(state.titles),
+        dict(state.border_styles),
+        dict(state.type_symbols),
+        dict(state.statuses),
+        dict(state.colors),
         wrapped,
         rectangles,
         width,
         height,
         logical_layout,
+        state.free_coordinates,
+        state.collision_nodes,
+        free_routes,
+        canvas,
     )
 
 
@@ -525,11 +655,66 @@ def _edge_character(mask: int) -> str:
     }.get(mask, "─" if mask & 3 else "│")
 
 
-def _render_snapshot(snapshot: _Snapshot, theme: Mapping[str, str] | None = None) -> tuple[Text, int, int]:
+def _free_edge_characters(routes: tuple[EdgeRoute, ...], region: Region) -> dict[Point, str]:
+    masks: dict[Point, int] = {}
+    arrows: dict[Point, str] = {}
+    left, right, up, down = 1, 2, 4, 8
+    for route in routes:
+        points = route.points
+        if points is None:
+            continue
+        attachments = {points[0], points[-1]}
+        for (x1, y1), (x2, y2) in zip(points, points[1:]):
+            # Clip each straight segment before walking its cells. Even a
+            # very long route only draws as many cells as the viewport shows.
+            if y1 == y2 and region.y <= y1 < region.bottom:
+                start, end = sorted((x1, x2))
+                for x in range(max(start, region.x), min(end + 1, region.right)):
+                    cell = (x, y1)
+                    if cell not in attachments:
+                        mask = (left if x > start else 0) | (right if x < end else 0)
+                        masks[cell] = masks.get(cell, 0) | mask
+            elif x1 == x2 and region.x <= x1 < region.right:
+                start, end = sorted((y1, y2))
+                for y in range(max(start, region.y), min(end + 1, region.bottom)):
+                    cell = (x1, y)
+                    if cell not in attachments:
+                        mask = (up if y > start else 0) | (down if y < end else 0)
+                        masks[cell] = masks.get(cell, 0) | mask
+
+        (x1, y1), (x2, y2) = points[-2:]
+        dx, dy = (x2 > x1) - (x2 < x1), (y2 > y1) - (y2 < y1)
+        arrow_cell = (x2 - dx, y2 - dy)
+        if arrow_cell not in attachments and region.contains(*arrow_cell):
+            arrow = {(-1, 0): "◀", (1, 0): "▶", (0, -1): "▲", (0, 1): "▼"}[dx, dy]
+            first = arrows.get(arrow_cell, arrow)
+            pair = {first, arrow}
+            if pair == {"◀", "▶"}:
+                arrows[arrow_cell] = "↔"
+            elif pair == {"▲", "▼"}:
+                arrows[arrow_cell] = "↕"
+            else:
+                arrows[arrow_cell] = first
+
+    return {cell: _edge_character(mask) for cell, mask in masks.items()} | arrows
+
+
+def _render_snapshot(
+    snapshot: _Snapshot,
+    theme: Mapping[str, str] | None = None,
+    *,
+    crop: Region | None = None,
+) -> tuple[Text, int, int]:
     theme = _load_theme() if theme is None else theme
     normal_background = theme["background-color"]
     edge_style = Style(color=theme["edge-color"], bgcolor=normal_background)
-    width, height = max(1, snapshot.width), max(1, snapshot.height)
+    canvas = snapshot.canvas
+    compact = snapshot.forest is None
+    if crop is None:
+        region = Region(canvas.x, canvas.y, max(1, canvas.width), max(1, canvas.height))
+    else:
+        region = Region(canvas.x + crop.x, canvas.y + crop.y, crop.width, crop.height)
+    width, height = region.width, region.height
     cells = [[" " for _ in range(width)] for _ in range(height)]
     styles: list[list[Style | None]] = [[None for _ in range(width)] for _ in range(height)]
     occupied = {
@@ -537,7 +722,7 @@ def _render_snapshot(snapshot: _Snapshot, theme: Mapping[str, str] | None = None
         for rect in snapshot.rectangles.values()
         for y in range(rect.y, rect.y + rect.height)
         for x in range(rect.x, rect.x + rect.width)
-    }
+    } if snapshot.forest is not None and snapshot.edges else set()
     masks: dict[tuple[int, int], int] = {}
     arrows: dict[tuple[int, int], str] = {}
     left, right, up, down = 1, 2, 4, 8
@@ -571,7 +756,8 @@ def _render_snapshot(snapshot: _Snapshot, theme: Mapping[str, str] | None = None
 
     visible_edges = set(snapshot.edges)
     port_y_offset = 1 + (snapshot.node_height - 1) // 2
-    for parent, children in snapshot.forest.children.items():
+    branches_by_parent = snapshot.forest.children.items() if snapshot.forest is not None else ()
+    for parent, children in branches_by_parent:
         if not children:
             continue
         parent_rect = snapshot.rectangles[parent]
@@ -603,14 +789,28 @@ def _render_snapshot(snapshot: _Snapshot, theme: Mapping[str, str] | None = None
     for (x, y), arrow in arrows.items():
         if 0 <= x < width and 0 <= y < height and (x, y) not in occupied:
             cells[y][x], styles[y][x] = arrow, edge_style
+    for (x, y), character in _free_edge_characters(snapshot.free_routes, region).items():
+        column, row = x - region.x, y - region.y
+        cells[row][column], styles[row][column] = character, edge_style
 
     def put(x: int, y: int, value: str, style: Style) -> None:
-        cursor = x
-        for character in value:
-            cell_width = get_character_cell_size(character)
+        y -= region.y
+        if not 0 <= y < height:
+            return
+        start = x - region.x
+        cursor = start
+        if compact:
+            spans, _ = split_graphemes(value)
+            glyphs = ((value[first:last], span_width) for first, last, span_width in spans)
+        else:
+            glyphs = ((character, get_character_cell_size(character)) for character in value)
+        for character, cell_width in glyphs:
             if cell_width == 0:
-                if cursor > x:
+                if cursor > start and 0 < cursor <= width:
                     cells[y][cursor - 1] += character
+                continue
+            if cursor < 0:
+                cursor += cell_width
                 continue
             if cursor + cell_width > width:
                 break
@@ -621,16 +821,53 @@ def _render_snapshot(snapshot: _Snapshot, theme: Mapping[str, str] | None = None
 
     for node in snapshot.nodes:
         rect = snapshot.rectangles[node]
+        if crop is not None and not region.overlaps(Region(rect.x, rect.y, rect.width, rect.height)):
+            continue
         main_x, main_y = rect.x + rect.width - snapshot.node_width, rect.y
         selected = node == snapshot.selected_node
+        foreground = theme["text-color-selected" if selected else "text-color-normal"]
+        color_key = f"node-color-{snapshot.colors[node]}"
+        if compact:
+            background = theme.get("free-selection-color", theme["selection-color"]) if selected else (
+                theme.get("free-node-color-default", normal_background)
+            )
+            if color_key in _NODE_COLOR_KEYS:
+                key = f"free-{color_key}-selected" if selected else f"free-{color_key}"
+                background = theme.get(key, background)
+            colliding = node in snapshot.collision_nodes
+            body_foreground = _COLLISION_FOREGROUND if colliding else foreground
+            if colliding:
+                background = _COLLISION_BACKGROUND
+            style = Style(color=body_foreground, bgcolor=background, bold=selected)
+            text_style = style + Style(underline=True) if colliding and selected else style
+            symbol_color = Color.parse(body_foreground).blend(Color.parse(background), 0.12).hex
+            for index, row in enumerate(snapshot.wrapped_titles[node]):
+                y = main_y + index
+                put(main_x, y, " " * snapshot.node_width, style)
+                put(main_x + _COMPACT_TITLE_OFFSET, y, row, text_style)
+            put(main_x + 1, main_y, snapshot.type_symbols[node], text_style + Style(color=symbol_color))
+
+            error_x = main_x + snapshot.node_width - _COMPACT_TRAILING_WIDTH
+            if snapshot.border_styles[node] == "tilde_error":
+                error_style = text_style + Style(bold=True) if colliding else _COMPACT_ERROR_STYLE
+                put(error_x, main_y, "×", error_style)
+            status = snapshot.statuses[node]
+            if status in _COMPACT_STATUS_SYMBOLS:
+                status_style = text_style if colliding else style + Style(color=theme[f"status-icon-color-{status}"])
+                put(error_x + 1, main_y, _COMPACT_STATUS_SYMBOLS[status], status_style)
+            if snapshot.show_node_ids:
+                node_text = str(node)
+                id_style = Style(color=foreground, bgcolor=normal_background, bold=selected)
+                put(rect.x + rect.width - len(node_text), main_y + snapshot.node_height, node_text, id_style)
+            continue
+
         background = theme["selection-color"] if selected else normal_background
         border_color = theme["border-color-selected" if selected else "border-color-normal"]
-        color_key = f"node-color-{snapshot.colors[node]}"
         if color_key in _NODE_COLOR_KEYS:
             if selected:
                 color_key += "-selected"
             border_color = theme.get(color_key, border_color)
-        style = Style(color=theme["text-color-selected" if selected else "text-color-normal"], bgcolor=background, bold=selected)
+        style = Style(color=foreground, bgcolor=background, bold=selected)
         node_border = snapshot.border_styles[node]
         tilde = node_border in ("tilde", "tilde_error")
         error_border = node_border == "tilde_error"
@@ -707,8 +944,8 @@ class _GraphCanvas(Widget):
         self._apply_size()
 
     def _apply_size(self) -> None:
-        self.styles.width = max(1, self._snapshot.width)
-        self.styles.height = max(1, self._snapshot.height)
+        self.styles.width = max(1, self._snapshot.canvas.width)
+        self.styles.height = max(1, self._snapshot.canvas.height)
 
     def update_snapshot(self, snapshot: _Snapshot) -> None:
         self._snapshot = snapshot
@@ -717,6 +954,12 @@ class _GraphCanvas(Widget):
 
     def render(self) -> Text:
         return _render_snapshot(self._snapshot, self._theme)[0]
+
+    def render_lines(self, crop: Region) -> list[Strip]:
+        if self._snapshot.forest is not None:
+            return super().render_lines(crop)
+        text, width, _ = _render_snapshot(self._snapshot, self._theme, crop=crop)
+        return [Strip(line, width) for line in Segment.split_lines(text.render(self.app.console))]
 
 
 class _VisualizationApp(App[None]):
@@ -757,8 +1000,9 @@ class _VisualizationApp(App[None]):
         if selected is None:
             return
         rect = canvas._snapshot.rectangles[selected]
+        canvas_bounds = canvas._snapshot.canvas
         self.query_one("#graph-viewport", ScrollableContainer).scroll_to_region(
-            Region(rect.x, rect.y, rect.width, rect.height),
+            Region(rect.x - canvas_bounds.x, rect.y - canvas_bounds.y, rect.width, rect.height),
             animate=False,
             force=True,
             immediate=True,
@@ -771,6 +1015,35 @@ class _StaticGeometry:
 
     def get_rect(self, node_id: int) -> Rect:
         return self.geometry.nodes[node_id]
+
+
+def _calculate_layout(state: _ReadState) -> MindMapLogicalLayoutAPI | FreeLogicalLayout:
+    if state.projection is None:
+        return calculate_free_layout(state.free_coordinates)
+    return calculate_mind_map_layout(state.projection.visible_forest)
+
+
+def _geometry_for_layout(
+    state: _ReadState, logical_layout: MindMapLogicalLayoutAPI | FreeLogicalLayout,
+) -> GeometryAPI:
+    sizes = _display_sizes(state)
+    if isinstance(logical_layout, FreeLogicalLayout):
+        # Reserve a full envelope for each logical cell, including empty cells.
+        rectangles = {}
+        for placement in logical_layout.placements:
+            if placement.node_id not in sizes:
+                continue
+            size = sizes[placement.node_id]
+            rectangles[placement.node_id] = Rect(
+                placement.column * (size.width + 4), placement.row * size.height,
+                size.width, size.height,
+            )
+        width = max((rect.x + rect.width for rect in rectangles.values()), default=0)
+        height = max((rect.y + rect.height for rect in rectangles.values()), default=0)
+        return _StaticGeometry(Geometry(rectangles, width, height))
+
+    occupied_width = next(iter(sizes.values())).width if sizes else state.node_width
+    return calculate_geometry(logical_layout.layout, sizes, node_width=occupied_width)
 
 
 class _Visualization:
@@ -809,7 +1082,7 @@ class _Visualization:
     def _refresh(
         self,
         state: _ReadState,
-        logical_layout: MindMapLogicalLayoutAPI | None = None,
+        logical_layout: MindMapLogicalLayoutAPI | FreeLogicalLayout | None = None,
         geometry: GeometryAPI | None = None,
         *,
         allow_topology_change: bool = False,
@@ -819,32 +1092,30 @@ class _Visualization:
             tuple(state.raw_nodes) != previous.raw_nodes
             or tuple(state.raw_edges) != previous.raw_edges
         )
-        if logical_layout is None:
-            if topology_changed and not allow_topology_change:
+        forest = state.projection.visible_forest if state.projection is not None else None
+        if forest is None or logical_layout is None:
+            staying_in_mind_map = forest is not None and previous.forest is not None
+            if staying_in_mind_map and topology_changed and not allow_topology_change:
                 raise ValueError("graph topology changed without updated placement")
-            forest = state.projection.visible_forest
-            placement_changed = topology_changed or forest != previous.forest
-            logical_layout = calculate_mind_map_layout(forest) if placement_changed else previous.logical_layout
+            placement_changed = (
+                forest != previous.forest or state.free_coordinates != previous.free_coordinates
+                or (staying_in_mind_map and topology_changed)
+            )
+            logical_layout = _calculate_layout(state) if placement_changed else previous.logical_layout
             if placement_changed or (
                 state.node_width != previous.node_width
                 or state.node_height != previous.node_height
-                or state.show_node_ids != previous.show_node_ids
+                or (forest is None and state.nodes != previous.nodes)
+                or (forest is not None and state.show_node_ids != previous.show_node_ids)
             ):
-                sizes = _fixed_sizes(
-                    list(state.projection.nodes),
-                    state.node_width,
-                    state.node_height,
-                    state.show_node_ids,
-                )
-                occupied_width = next(iter(sizes.values())).width if sizes else state.node_width
-                geometry = calculate_geometry(logical_layout.layout, sizes, node_width=occupied_width)
+                geometry = _geometry_for_layout(state, logical_layout)
             else:
                 geometry = _StaticGeometry(
                     Geometry(dict(previous.rectangles), previous.width, previous.height)
                 )
 
         assert geometry is not None
-        self._snapshot = _snapshot_from_state(state, logical_layout, geometry)
+        self._snapshot = _make_snapshot(state, logical_layout, geometry, previous)
 
     def _poll_snapshot(self) -> _Snapshot:
         try:
@@ -854,38 +1125,18 @@ class _Visualization:
         return self._snapshot
 
 
-def _snapshot_from_state(
-    state: _ReadState,
-    logical_layout: MindMapLogicalLayoutAPI,
-    geometry: GeometryAPI,
-) -> _Snapshot:
-    return _make_snapshot(
-        raw_nodes=state.raw_nodes,
-        raw_edges=state.raw_edges,
-        projection=state.projection,
-        selected_node=state.selected_node,
-        node_width=state.node_width,
-        node_height=state.node_height,
-        show_node_ids=state.show_node_ids,
-        titles=state.titles,
-        border_styles=state.border_styles,
-        statuses=state.statuses,
-        colors=state.colors,
-        logical_layout=logical_layout,
-        geometry=geometry,
-    )
-
-
 def open_visualization(
     nodes_api: Nodes,
     graph_ui: GraphUIAPI,
     node_type_resolver: Callable[[str], NodeType],
-    logical_layout: MindMapLogicalLayoutAPI,
-    geometry: GeometryAPI,
+    logical_layout: MindMapLogicalLayoutAPI | None = None,
+    geometry: GeometryAPI | None = None,
     *,
     workspace_path: Path,
 ) -> _Visualization:
     """Create a viewer over application-owned graph and placement APIs."""
+    if (logical_layout is None) != (geometry is None):
+        raise ValueError("logical_layout and geometry must be supplied together")
     theme = _load_theme()
     try:
         state = _read_dependency_state(
@@ -894,7 +1145,13 @@ def open_visualization(
             node_type_resolver,
             workspace_path,
         )
-        snapshot = _snapshot_from_state(state, logical_layout, geometry)
+        if state.projection is None or logical_layout is None:
+            placement = _calculate_layout(state)
+            geometry = _geometry_for_layout(state, placement)
+        else:
+            placement = logical_layout
+        assert geometry is not None
+        snapshot = _make_snapshot(state, placement, geometry)
     except ValueError:
         raise
     except Exception as error:

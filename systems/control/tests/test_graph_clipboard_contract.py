@@ -338,3 +338,217 @@ def test_fragment_paste_rolls_back_nodes_and_edges_on_final_connection_failure(
     assert nodes.outputs(destination) == [pasted]
     [pasted_child] = nodes.outputs(pasted)
     assert nodes.get(pasted_child, "title") == "Child"
+
+
+def coordinates(nodes, node):
+    return nodes.get(node, "free_x"), nodes.get(node, "free_y")
+
+
+@pytest.mark.parametrize("source_layout, copied_cell, blocked_offsets, expected_y", [
+    ("mind-map", {}, (), "-4"),
+    ("mind-map", {"free_x": "99", "free_y": "0"}, (), "-4"),
+    ("mind-map", {"free_x": "bad", "free_y": "0"}, (), "-4"),
+    ("free", {"free_x": "99", "free_y": "0"}, (), "-4"),
+    ("free", {"free_x": "-2", "free_y": "-4"}, (0, 1), "-5"),
+])
+def test_single_node_paste_into_free_uses_output_placement(
+    open_workspace, source_layout, copied_cell, blocked_offsets, expected_y,
+):
+    nodes, ui, control = open_workspace("single-free.sloon")
+    source = nodes.create_node(type="container")
+    destination = nodes.create_node(type="container")
+    original = nodes.create_node(container_id=str(source), title="Copy", **copied_cell)
+    selected = nodes.create_node(container_id=str(destination), free_x="-3", free_y="-4")
+    for offset in blocked_offsets:
+        nodes.create_node(container_id=str(destination), free_x="-2", free_y=str(-4 + offset))
+    ui.set_container_layout(str(source), source_layout)
+    ui.set_container_layout(str(destination), "free")
+    ui.set_active_container_id(str(source))
+    ui.select_node(original)
+    clipboard = control.copy_selected()
+    ui.set_active_container_id(str(destination))
+    ui.select_node(selected)
+    before, _ = snapshot(nodes)
+
+    pasted = control.paste_selected(clipboard)
+
+    assert nodes.get_all(pasted) == {
+        "container_id": str(destination), "title": "Copy", "free_x": "-2", "free_y": expected_y,
+    }
+    assert {node: nodes.get_all(node) for node in before} == before
+    assert nodes.list_edges() == [(selected, pasted)]
+    assert ui.get_selected_node() == selected
+
+
+def test_free_fragment_paste_shifts_the_entire_fragment_past_collisions(open_workspace):
+    nodes, ui, control = open_workspace("shift-fragment.sloon")
+    source = nodes.create_node(type="container")
+    root = nodes.create_node(container_id=str(source), free_x="8", free_y="-2")
+    first = nodes.create_node(container_id=str(source), free_x="4", free_y="3")
+    second = nodes.create_node(container_id=str(source), free_x="12", free_y="-3")
+    nodes.connect(root, first)
+    nodes.connect(first, second)
+    ui.set_container_layout(str(source), "free")
+    ui.set_active_container_id(str(source))
+    ui.select_node(root)
+    clipboard = control.copy_selected(include_outputs=True)
+
+    dest = nodes.create_node(type="container")
+    anchor = nodes.create_node(container_id=str(dest), free_x="-5", free_y="7")
+    for x, y in ((-8, 12), (-4, 8), (0, 5)):
+        nodes.create_node(container_id=str(dest), free_x=str(x), free_y=str(y))
+    ui.set_active_container_id(str(dest))
+    ui.set_container_layout(str(dest), "free")
+    ui.select_node(anchor)
+    before, _ = snapshot(nodes)
+
+    pasted = control.paste_selected(clipboard)
+
+    [pasted_first] = nodes.outputs(pasted)
+    [pasted_second] = nodes.outputs(pasted_first)
+    assert coordinates(nodes, pasted) == ("-4", "9")
+    assert coordinates(nodes, pasted_first) == ("-8", "14")
+    assert coordinates(nodes, pasted_second) == ("0", "8")
+    assert nodes.outputs(anchor) == [pasted]
+    assert all(nodes.get(node, "container_id") == str(dest) for node in (pasted, pasted_first, pasted_second))
+    assert {node: nodes.get_all(node) for node in before} == before
+    assert ui.get_selected_node() == anchor
+
+
+@pytest.mark.parametrize("root_cell, child_cell", [
+    ({}, {}),
+    ({"free_x": "bad", "free_y": "0"}, {"free_x": "12", "free_y": "7"}),
+    ({"free_x": "12", "free_y": "7"}, {"free_x": "012", "free_y": "+7"}),
+])
+def test_free_fragment_paste_rebuilds_invalid_relative_positions_from_full_mind_map(
+    open_workspace, root_cell, child_cell,
+):
+    nodes, ui, control = open_workspace("fallback-fragment.sloon")
+    source = nodes.create_node(type="container")
+    root = nodes.create_node(container_id=str(source), **root_cell)
+    child = nodes.create_node(container_id=str(source), title="Lower", **child_cell)
+    higher = nodes.create_node(container_id=str(source), title="Higher", weight="3", free_x="23", free_y="7")
+    nodes.connect(root, child)
+    nodes.connect(root, higher)
+    ui.set_active_container_id(str(source))
+    ui.set_node_collapsed(root, True)
+    ui.select_node(root)
+    clipboard = control.copy_selected(include_outputs=True)
+
+    dest = nodes.create_node(type="container")
+    anchor = nodes.create_node(container_id=str(dest), free_y="99")
+    existing = nodes.create_node(container_id=str(dest))
+    nodes.connect(anchor, existing)
+    ui.set_active_container_id(str(dest))
+    ui.set_container_layout(str(dest), "free")
+    ui.select_node(anchor)
+
+    pasted = control.paste_selected(clipboard)
+
+    assert coordinates(nodes, anchor) == ("0", "0")
+    assert coordinates(nodes, existing) == ("1", "0")
+    assert coordinates(nodes, pasted) == ("1", "1")
+    pasted_children = {nodes.get(node, "title"): coordinates(nodes, node) for node in nodes.outputs(pasted)}
+    assert pasted_children == {"Higher": ("2", "1"), "Lower": ("2", "2")}
+    assert ui.get_selected_node() == anchor
+    assert ui.get_collapsed_node_ids() == {root}
+
+
+def test_paste_back_into_same_free_container_keeps_originals_and_positions_each_copy(open_workspace):
+    nodes, ui, control = open_workspace("same-container.sloon")
+    container = nodes.create_node(type="container")
+    root = nodes.create_node(container_id=str(container), free_x="0", free_y="0")
+    child = nodes.create_node(container_id=str(container), free_x="1", free_y="0")
+    coincident = nodes.create_node(container_id=str(container), free_x="1", free_y="0")
+    nodes.connect(root, child)
+    ui.set_container_layout(str(container), "free")
+    ui.set_active_container_id(str(container))
+    ui.select_node(root)
+    clipboard = control.copy_selected(include_outputs=True)
+
+    first = control.paste_selected(clipboard)
+    second = control.paste_selected(clipboard)
+
+    assert coordinates(nodes, root) == ("0", "0")
+    assert coordinates(nodes, child) == ("1", "0")
+    assert coordinates(nodes, coincident) == ("1", "0")
+    assert coordinates(nodes, first) == ("1", "1")
+    assert coordinates(nodes, second) == ("1", "-1")
+    assert coordinates(nodes, nodes.outputs(first)[0]) == ("2", "1")
+    assert coordinates(nodes, nodes.outputs(second)[0]) == ("2", "-1")
+    assert nodes.outputs(root) == [child, first, second]
+    assert ui.get_selected_node() == root
+
+
+@pytest.mark.parametrize("include_outputs", [False, True])
+def test_free_paste_remaps_nested_containers_and_preserves_descendant_coordinates(open_workspace, include_outputs):
+    nodes, ui, control = open_workspace("nested-free.sloon")
+    root = nodes.create_node(type="container", free_x="3", free_y="4")
+    inner = nodes.create_node(type="container", container_id=str(root), free_x=" -03 ", free_y="+004")
+    leaf = nodes.create_node(container_id=str(inner), free_x="invalid", note="keep")
+    sibling = nodes.create_node(free_x="8", free_y="2")
+    nodes.connect(root, sibling)
+    ui.select_node(root)
+    clipboard = control.copy_selected(include_outputs=include_outputs)
+
+    destination = nodes.create_node(type="container")
+    anchor = nodes.create_node(container_id=str(destination), free_x="8", free_y="2")
+    nodes.create_node(container_id=str(destination), free_x="9", free_y="2")
+    ui.set_active_container_id(str(destination))
+    ui.set_container_layout(str(destination), "free")
+    ui.select_node(anchor)
+    before = set(nodes.list_nodes())
+
+    pasted = control.paste_selected(clipboard)
+
+    new = set(nodes.list_nodes()) - before
+    [pasted_inner] = [node for node in new if nodes.get(node, "container_id") == str(pasted)]
+    [pasted_leaf] = [node for node in new if nodes.get(node, "container_id") == str(pasted_inner)]
+    assert coordinates(nodes, pasted) == ("9", "3")
+    assert nodes.get(pasted, "container_id") == str(destination)
+    assert coordinates(nodes, pasted_inner) == (" -03 ", "+004")
+    assert nodes.get_all(pasted_leaf) == {"container_id": str(pasted_inner), "free_x": "invalid", "note": "keep"}
+    if include_outputs:
+        [pasted_sibling] = nodes.outputs(pasted)
+        assert coordinates(nodes, pasted_sibling) == ("14", "1")
+        assert nodes.get(pasted_sibling, "container_id") == str(destination)
+    else:
+        assert nodes.outputs(pasted) == []
+    assert ui.get_container_layout(str(pasted)) == "mind-map"
+    assert ui.get_selected_node() == anchor
+
+
+def test_free_paste_rolls_back_initialization_placement_remapping_and_connections(open_workspace, monkeypatch):
+    nodes, ui, control = open_workspace("atomic-free.sloon")
+    root = nodes.create_node(type="container")
+    child = nodes.create_node(container_id=str(root), free_x="legacy")
+    sibling = nodes.create_node()
+    nodes.connect(root, sibling)
+    ui.select_node(root)
+    clipboard = control.copy_selected(include_outputs=True)
+    dest = nodes.create_node(type="container")
+    selected = nodes.create_node(container_id=str(dest), free_y="44")
+    ui.set_active_container_id(str(dest))
+    ui.set_container_layout(str(dest), "free")
+    ui.select_node(selected)
+    before = snapshot(nodes)
+    connect = nodes.connect
+
+    def fail_after_final_connect(source, target):
+        connect(source, target)
+        if source == selected:
+            [pasted_sibling] = nodes.outputs(target)
+            assert coordinates(nodes, selected) == ("0", "0")
+            assert coordinates(nodes, target) == ("1", "0")
+            assert coordinates(nodes, pasted_sibling) == ("2", "0")
+            [pasted_child] = [node for node in nodes.list_nodes() if nodes.get(node, "container_id", "") == str(target)]
+            assert nodes.get(pasted_child, "free_x") == nodes.get(child, "free_x") == "legacy"
+            assert nodes.outputs(selected) == [target]
+            raise RuntimeError("injected free paste failure")
+
+    monkeypatch.setattr(nodes, "connect", fail_after_final_connect)
+    with pytest.raises(RuntimeError, match="injected free paste failure"):
+        control.paste_selected(clipboard)
+
+    assert snapshot(nodes) == before
+    assert ui.get_selected_node() == selected

@@ -8,6 +8,10 @@ SQLite table:
 - graph_ui_collapsed_nodes
     - node_id INTEGER PRIMARY KEY
 
+- graph_ui_container_layouts
+    - container_id BLOB NOT NULL PRIMARY KEY
+    - layout_id TEXT NOT NULL, constrained to "mind-map" or "free"
+
 Parameters:
 - SELECTED_NODE stores the currently selected node ID.
 - ACTIVE_CONTAINER_ID stores the exact UTF-8 bytes of the active container ID
@@ -32,5 +36,10 @@ table is an independent persisted set: there is deliberately no foreign key to
 Graph, so temporarily hidden or deleted nodes retain their UI state. An absent
 row means expanded. Repeating an insert or delete is idempotent.
 
-Neither Graph UI table has a foreign key to the graph's node table.
+Each row in graph_ui_container_layouts stores an explicit layout selection.
+The key is the exact UTF-8 bytes of the textual container ID, with an empty
+key for the root graph. An absent row defaults to "mind-map". Each container
+is looked up independently. Existing workspaces start with an empty table.
+
+Graph UI tables are independent of the graph's node table and its lifecycle.
 """

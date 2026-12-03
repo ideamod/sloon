@@ -29,6 +29,19 @@ CREATE TABLE IF NOT EXISTS graph_ui_collapsed_nodes (
 )
 """
 
+_CREATE_CONTAINER_LAYOUTS = """
+CREATE TABLE IF NOT EXISTS graph_ui_container_layouts (
+    container_id BLOB NOT NULL PRIMARY KEY,
+    layout_id TEXT NOT NULL CHECK (layout_id IN ('mind-map', 'free'))
+)
+"""
+
+
+def _encode_container_id(container_id: str) -> bytes:
+    if not isinstance(container_id, str):
+        raise ValueError("container ID must be a string")
+    return container_id.encode("utf-8")
+
 
 class _GraphUI:
     def __init__(self, connection: sqlite3.Connection) -> None:
@@ -65,14 +78,34 @@ class _GraphUI:
         return "" if row is None else row[0].decode("utf-8")
 
     def set_active_container_id(self, container_id: str) -> None:
-        if not isinstance(container_id, str):
-            raise ValueError("active container ID must be a string")
-        encoded = container_id.encode("utf-8")
+        encoded = _encode_container_id(container_id)
         transaction_was_active = self._connection.in_transaction
         self._connection.execute(
             "INSERT INTO graph_ui_params (parameter, value) VALUES (?, ?) "
             "ON CONFLICT (parameter) DO UPDATE SET value = excluded.value",
             (_ACTIVE_CONTAINER_ID, encoded),
+        )
+        if not transaction_was_active:
+            self._connection.commit()
+
+    def get_container_layout(self, container_id: str) -> str:
+        encoded = _encode_container_id(container_id)
+        row = self._connection.execute(
+            "SELECT layout_id FROM graph_ui_container_layouts WHERE container_id = ?",
+            (encoded,),
+        ).fetchone()
+        return "mind-map" if row is None else row[0]
+
+    def set_container_layout(self, container_id: str, layout_id: str) -> None:
+        encoded = _encode_container_id(container_id)
+        if not isinstance(layout_id, str) or layout_id not in ("mind-map", "free"):
+            raise ValueError("layout ID must be 'mind-map' or 'free'")
+        transaction_was_active = self._connection.in_transaction
+        self._connection.execute(
+            "INSERT INTO graph_ui_container_layouts (container_id, layout_id) "
+            "VALUES (?, ?) ON CONFLICT (container_id) DO UPDATE "
+            "SET layout_id = excluded.layout_id",
+            (encoded, layout_id),
         )
         if not transaction_was_active:
             self._connection.commit()
@@ -165,6 +198,7 @@ def open_graph_ui(connection: sqlite3.Connection) -> GraphUIAPI:
     transaction_was_active = connection.in_transaction
     connection.execute(_CREATE_PARAMS)
     connection.execute(_CREATE_COLLAPSED_NODES)
+    connection.execute(_CREATE_CONTAINER_LAYOUTS)
     if not transaction_was_active:
         connection.commit()
     return _GraphUI(connection)

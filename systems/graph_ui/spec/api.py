@@ -35,6 +35,28 @@ class GraphUIAPI(Protocol):
         """
         ...
 
+    def get_container_layout(self, container_id: str) -> str:
+        """Return the layout selected for the exact textual container ID.
+
+        Use "" for the root graph. A container without an explicit setting
+        returns "mind-map" regardless of the active container or any parent's
+        setting. Reading does not create or modify records.
+
+        Reject non-strings and strings that cannot be UTF-8 encoded with
+        ValueError. Graph UI does not check whether the container exists.
+        """
+        ...
+
+    def set_container_layout(self, container_id: str, layout_id: str) -> None:
+        """Persist "mind-map" or "free" for the specified container or root.
+
+        Use the same container ID rules as get_container_layout. Raise
+        ValueError for unsupported layout IDs or invalid container IDs and
+        leave state unchanged. This changes only the specified container's
+        layout setting. Join an active transaction or commit before returning.
+        """
+        ...
+
     def get_node_width(self) -> int:
         """Return the persisted node width, defaulting to 12."""
         ...

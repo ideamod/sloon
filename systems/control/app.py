@@ -32,8 +32,8 @@ class ControlApp(App[None]):
         Binding("escape", "cancel_select", show=False),
         Binding("up", "search_previous", show=False, priority=True),
         Binding("down", "search_next", show=False, priority=True),
-        Binding("left", "adjust_h_weight(1)", show=False),
-        Binding("right", "adjust_h_weight(-1)", show=False),
+        Binding("left", "arrow_left", show=False),
+        Binding("right", "arrow_right", show=False),
         Binding("a", "create_node", "New node"),
         Binding("o", "create_output", "New output"),
         Binding("i", "create_input", "New input"),
@@ -202,7 +202,7 @@ class ControlApp(App[None]):
             "command",
             "type <value> | title [value] | status <value> | note | "
             "tags | agent_input | weight | h_weight | param [value] | color [value] | delete (d) | connect <id> | "
-            "disconnect [id] | w<cells> | h<rows> | id",
+            "disconnect [id] | layout <mind-map|free> | w<cells> | h<rows> | id",
         )
 
     def action_start_title(self) -> None:
@@ -247,7 +247,7 @@ class ControlApp(App[None]):
 
     def action_search_previous(self) -> None:
         if self._input_mode is None:
-            self._change_weight(1)
+            self._handle_arrow(Direction.UP)
             return
         if self._input_mode != "select" or not self._search_results:
             return
@@ -257,7 +257,7 @@ class ControlApp(App[None]):
 
     def action_search_next(self) -> None:
         if self._input_mode is None:
-            self._change_weight(-1)
+            self._handle_arrow(Direction.DOWN)
             return
         if self._input_mode != "select" or not self._search_results:
             return
@@ -268,9 +268,24 @@ class ControlApp(App[None]):
         )
         self._render_search_results()
 
-    def action_adjust_h_weight(self, delta: int) -> None:
+    def action_arrow_left(self) -> None:
         if self._input_mode is None:
-            self._change_weight(delta, horizontal=True)
+            self._handle_arrow(Direction.LEFT)
+
+    def action_arrow_right(self) -> None:
+        if self._input_mode is None:
+            self._handle_arrow(Direction.RIGHT)
+
+    def _handle_arrow(self, direction: Direction) -> None:
+        if self._control.get_active_layout() == "free":
+            moved = self._control.move_selected_free(direction)
+            if moved is None:
+                self._show_status("No existing node is selected")
+            else:
+                self._show_status(f"Moved node {moved}")
+            return
+        delta = 1 if direction in (Direction.LEFT, Direction.UP) else -1
+        self._change_weight(delta, horizontal=direction in (Direction.LEFT, Direction.RIGHT))
 
     def _change_weight(self, delta: int, *, horizontal: bool = False) -> None:
         info = self._control.get_selected_info()
@@ -608,6 +623,17 @@ class ControlApp(App[None]):
             return
 
         value = value.strip()
+        layout_match = re.fullmatch(r"layout(?:\s+(.*))?", value)
+        if layout_match is not None:
+            layout_id = layout_match.group(1) or ""
+            try:
+                self._control.set_active_layout(layout_id)
+            except ValueError as error:
+                self._show_status(f"Invalid layout: {error}")
+            else:
+                self._show_status(f"Layout set to {layout_id}")
+            return
+
         if value == "id":
             visible = self._control.toggle_node_ids()
             self._show_status(f"Node IDs: {'shown' if visible else 'hidden'}")

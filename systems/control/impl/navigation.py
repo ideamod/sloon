@@ -19,7 +19,7 @@ from systems.mind_map.projection import (
 )
 
 from ..spec.api import NODE_COLORS, ControlAPI, Direction, NodeInfo, TitleSearchResult
-from .clipboard import collect_fragment, decode_fragment, encode_fragment
+from .clipboard import _Fragment, collect_fragment, decode_fragment, encode_fragment
 
 _PROPERTY_DEFAULTS = {
     "type": "void",
@@ -32,6 +32,13 @@ _PROPERTY_DEFAULTS = {
     "h_weight": "0",
 }
 
+_DIRECTION_DELTAS = {
+    Direction.LEFT: (-1, 0),
+    Direction.RIGHT: (1, 0),
+    Direction.UP: (0, -1),
+    Direction.DOWN: (0, 1),
+}
+
 
 def _effective_properties(properties: dict[str, str]) -> dict[str, str]:
     return {**_PROPERTY_DEFAULTS, **properties}
@@ -42,6 +49,58 @@ def _weight(value: str) -> int:
         return int(value)
     except ValueError:
         return 0
+
+
+def _free_cell(properties: dict[str, str]) -> tuple[int, int] | None:
+    try:
+        return int(properties["free_x"]), int(properties["free_y"])
+    except (KeyError, ValueError):
+        return None
+
+
+def _nearest_free_row(row: int, is_occupied: Callable[[int], bool]) -> int:
+    candidate = row
+    distance = 0
+    while is_occupied(candidate):
+        distance += 1
+        candidate = row + distance
+        if is_occupied(candidate):
+            candidate = row - distance
+    return candidate
+
+
+def _mind_map_cells(
+    members: list[int], edges: list[tuple[int, int]], properties: dict[int, dict[str, str]],
+) -> dict[int, tuple[int, int]]:
+    weights = {
+        node: {key: values[key] for key in ("weight", "h_weight") if key in values}
+        for node, values in properties.items()
+    }
+    projection = calculate_mind_map_projection(members, edges, set(), weights)
+    layout = calculate_mind_map_layout(projection.forest).layout
+    cells = {}
+    row_offset = 0
+    for component in layout.components:
+        for placement in component.placements:
+            cells[placement.node_id] = (placement.column, row_offset + placement.row)
+        row_offset += component.row_count
+    return cells
+
+
+def _nearest_unoccupied_cell(
+    column: int, row: int, occupied: set[tuple[int, int]],
+) -> tuple[int, int]:
+    distance = 0
+    while True:
+        for candidate_row in range(row - distance, row + distance + 1):
+            column_offset = distance - abs(candidate_row - row)
+            left = (column - column_offset, candidate_row)
+            if left not in occupied:
+                return left
+            right = (column + column_offset, candidate_row)
+            if column_offset and right not in occupied:
+                return right
+        distance += 1
 
 
 class _Control:
@@ -185,9 +244,46 @@ class _Control:
             self._graph_ui.select_node(node_id)
         return True
 
+    def get_active_layout(self) -> str:
+        container_id = self._graph_ui.get_active_container_id()
+        if container_id:
+            _, container_id = self._active_members(container_id)
+        return self._graph_ui.get_container_layout(container_id)
+
+    def set_active_layout(self, layout_id: str) -> None:
+        with self._nodes.transaction():
+            _, _, container_id = self._active_graph()
+            if layout_id == "free":
+                self._initialize_free_coordinates(container_id)
+            self._graph_ui.set_container_layout(container_id, layout_id)
+
+    def move_selected_free(self, direction: Direction) -> int | None:
+        if not isinstance(direction, Direction):
+            raise ValueError("direction must be a Direction")
+        with self._nodes.transaction():
+            members, container_id = self._active_members()
+            if self._graph_ui.get_container_layout(container_id) != "free":
+                return None
+            selected = self._graph_ui.get_selected_node()
+            if type(selected) is not int or selected not in members:
+                return None
+
+            cell = _free_cell(self._nodes.get_all(selected))
+            dx, dy = _DIRECTION_DELTAS[direction]
+            if cell is None:
+                self._set_free_coordinates(selected, str(dx), str(dy))
+            elif dx:
+                self._nodes.set(selected, "free_x", str(cell[0] + dx))
+            else:
+                self._nodes.set(selected, "free_y", str(cell[1] + dy))
+            return selected
+
     def move(self, direction: Direction) -> int | None:
-        members, edges, _ = self._active_graph()
-        projection = self._projection(members, edges)
+        members, container_id = self._active_members()
+        if self._graph_ui.get_container_layout(container_id) == "free":
+            return self._move_free_selection(members, direction)
+
+        projection = self._projection(members, self._member_edges(members))
         selected = self._existing_selection(projection)
         if selected is None:
             if not projection.nodes:
@@ -211,27 +307,99 @@ class _Control:
         self._graph_ui.select_node(target)
         return target
 
+    def _move_free_selection(self, members: list[int], direction: Direction) -> int | None:
+        if not isinstance(direction, Direction):
+            raise ValueError("direction must be a Direction")
+        properties = self._nodes.get_many(members, ["free_x", "free_y"])
+        cells = {node: _free_cell(values) or (0, 0) for node, values in properties.items()}
+        if not cells:
+            return None
+
+        selected = self._graph_ui.get_selected_node()
+        if selected not in cells:
+            first = min(cells)
+            self._graph_ui.select_node(first)
+            return first
+
+        x, y = cells[selected]
+        step_x, step_y = _DIRECTION_DELTAS[direction]
+        id_step = step_x + step_y
+        shared = min(
+            (node for node, cell in cells.items() if cell == (x, y) and (node - selected) * id_step > 0),
+            key=lambda node: abs(node - selected),
+            default=None,
+        )
+        if shared is not None:
+            self._graph_ui.select_node(shared)
+            return shared
+
+        best: tuple[bool, int, int] | None = None
+        for node, (column, row) in cells.items():
+            dx, dy = column - x, row - y
+            if dx * step_x + dy * step_y <= 0:
+                continue
+            off_axis = dy != 0 if step_x else dx != 0
+            rank = (off_axis, abs(dx) + abs(dy), node)
+            if best is None or rank < best:
+                best = rank
+        if best is None:
+            return selected
+        target = best[2]
+        self._graph_ui.select_node(target)
+        return target
+
     def create_output(self) -> int | None:
-        with self._nodes.transaction():
-            members, edges, active_id = self._active_graph()
-            selected = self._existing_selection(self._projection(members, edges))
-            if selected is None:
-                return None
-            new_node = self._create_node(active_id)
-            self._nodes.connect(selected, new_node)
-            self.select_node(new_node)
-        return new_node
+        return self._create_connected_node(output=True)
 
     def create_input(self) -> int | None:
+        return self._create_connected_node(output=False)
+
+    def _create_connected_node(self, *, output: bool) -> int | None:
         with self._nodes.transaction():
-            members, edges, active_id = self._active_graph()
-            selected = self._existing_selection(self._projection(members, edges))
-            if selected is None:
-                return None
+            members, active_id = self._active_members()
+            cell = None
+            if self._graph_ui.get_container_layout(active_id) == "free":
+                selected = self._graph_ui.get_selected_node()
+                if type(selected) is not int or selected not in members:
+                    return None
+                cell = self._free_creation_cell(members, active_id, selected, 1 if output else -1)
+            else:
+                selected = self._existing_selection(self._projection(members, self._member_edges(members)))
+                if selected is None:
+                    return None
+
             new_node = self._create_node(active_id)
-            self._nodes.connect(new_node, selected)
-            self.select_node(new_node)
+            if cell is not None:
+                self._set_free_coordinates(new_node, str(cell[0]), str(cell[1]))
+            source, target = (selected, new_node) if output else (new_node, selected)
+            self._nodes.connect(source, target)
+            if cell is not None:
+                self._graph_ui.select_node(new_node)
+            else:
+                self.select_node(new_node)
         return new_node
+
+    def _free_creation_cell(
+        self, members: list[int], container_id: str, selected: int, column_offset: int,
+    ) -> tuple[int, int]:
+        cells = self._initialized_free_cells(members, container_id)
+        x, row = cells[selected]
+        column = x + column_offset
+        occupied_rows = {y for x, y in cells.values() if x == column}
+        return column, _nearest_free_row(row, occupied_rows.__contains__)
+
+    def _initialized_free_cells(
+        self, members: list[int], container_id: str,
+    ) -> dict[int, tuple[int, int]]:
+        keys = ["free_x", "free_y"]
+        properties = self._nodes.get_many(members, keys)
+        if any(_free_cell(values) is None for values in properties.values()):
+            self._initialize_free_coordinates(container_id)
+            properties = self._nodes.get_many(members, keys)
+        return {
+            node: (int(values["free_x"]), int(values["free_y"]))
+            for node, values in properties.items()
+        }
 
     def create_node(self) -> int:
         with self._nodes.transaction():
@@ -506,9 +674,13 @@ class _Control:
                 selected = self._graph_ui.get_selected_node()
                 if selected is None:
                     return None
-                members, _, active_id = self._active_graph()
+                members, active_id = self._active_members()
                 if selected not in members:
                     return None
+
+                placements = {}
+                if self._graph_ui.get_container_layout(active_id) == "free":
+                    placements = self._free_paste_cells(fragment, members, active_id, selected)
 
                 new_ids = {
                     original_id: self._nodes.create_node()
@@ -520,9 +692,12 @@ class _Control:
                     container_id = active_id if parent is None else str(new_ids[parent])
                     if container_id:
                         self._nodes.set(node_id, "container_id", container_id)
+                    cell = placements.get(original_id)
                     for key, value in properties.items():
-                        if key != "container_id":
+                        if key != "container_id" and (cell is None or key not in ("free_x", "free_y")):
                             self._nodes.set(node_id, key, value)
+                    if cell is not None:
+                        self._set_free_coordinates(node_id, str(cell[0]), str(cell[1]))
                 for source, target in fragment.edges:
                     self._nodes.connect(new_ids[source], new_ids[target])
                 new_root = new_ids[fragment.root]
@@ -530,6 +705,33 @@ class _Control:
         except NodesError:
             return None
         return new_root
+
+    def _free_paste_cells(
+        self, fragment: _Fragment, members: list[int], container_id: str, selected: int,
+    ) -> dict[int, tuple[int, int]]:
+        top_level = {
+            node: values for node, values in fragment.properties.items() if node not in fragment.parents
+        }
+        if len(top_level) == 1:
+            return {fragment.root: self._free_creation_cell(members, container_id, selected, 1)}
+
+        positions = {
+            node: cell for node, values in top_level.items() if (cell := _free_cell(values)) is not None
+        }
+        if len(positions) != len(top_level) or len(set(positions.values())) != len(top_level):
+            edges = [(source, target) for source, target in fragment.edges if source in top_level and target in top_level]
+            positions = _mind_map_cells(list(top_level), edges, top_level)
+
+        existing = self._initialized_free_cells(members, container_id)
+        selected_x, selected_y = existing[selected]
+        root_x, root_y = positions[fragment.root]
+        column_shift = selected_x + 1 - root_x
+        offsets = {node: (x + column_shift, y - root_y) for node, (x, y) in positions.items()}
+        occupied = set(existing.values())
+        row = _nearest_free_row(selected_y, lambda row: any(
+            (x, row + dy) in occupied for x, dy in offsets.values()
+        ))
+        return {node: (x, row + dy) for node, (x, dy) in offsets.items()}
 
     def execute_selected(self) -> bool:
         selected = self._existing_selection()
@@ -545,16 +747,61 @@ class _Control:
         )
         return True
 
+    def _initialize_free_coordinates(self, container_id: str) -> None:
+        if not isinstance(container_id, str):
+            raise ValueError("container ID must be a string")
+        with self._nodes.transaction():
+            members, edges, effective_id = self._active_graph(container_id)
+            if effective_id != container_id:
+                raise ValueError(f"invalid container ID {container_id!r}")
+
+            properties = self._nodes.get_many(
+                members, ["free_x", "free_y", "weight", "h_weight"],
+            )
+            occupied: set[tuple[int, int]] = set()
+            uninitialized: set[int] = set()
+            for node_id, values in properties.items():
+                cell = _free_cell(values)
+                if cell is not None:
+                    occupied.add(cell)
+                else:
+                    uninitialized.add(node_id)
+            if not uninitialized:
+                return
+
+            for node_id, (preferred_x, preferred_y) in _mind_map_cells(members, edges, properties).items():
+                if node_id in uninitialized:
+                    cell = _nearest_unoccupied_cell(preferred_x, preferred_y, occupied)
+                    column, row = cell
+                    self._set_free_coordinates(node_id, str(column), str(row))
+                    occupied.add(cell)
+
+    def _set_free_coordinates(self, node_id: int, x: str, y: str) -> None:
+        self._nodes.set(node_id, "free_x", x)
+        self._nodes.set(node_id, "free_y", y)
+
     def _active_graph(self, container_id: str | None = None) -> tuple[list[int], list[tuple[int, int]], str]:
+        members, effective_id = self._active_members(container_id)
+        return members, self._member_edges(members), effective_id
+
+    def _active_members(self, container_id: str | None = None) -> tuple[list[int], str]:
         nodes = self._nodes.list_nodes()
         if container_id is None:
             container_id = self._graph_ui.get_active_container_id()
-        return filter_container_graph(
+        members, _, effective_id = filter_container_graph(
             nodes,
-            self._nodes.list_edges(),
+            [],
             self._nodes.get_many(nodes, ["type", "container_id"]),
             container_id,
         )
+        return members, effective_id
+
+    def _member_edges(self, members: list[int]) -> list[tuple[int, int]]:
+        member_ids = set(members)
+        return [
+            (source, target) for source, target in self._nodes.list_edges()
+            if source in member_ids and target in member_ids
+        ]
 
     def _projection(self, nodes: list[int], edges: list[tuple[int, int]]) -> MindMapProjection:
         return calculate_mind_map_projection(

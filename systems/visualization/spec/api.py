@@ -1,10 +1,9 @@
 """Public contract for terminal graph visualization.
 
-Visualization is a read-only presentation system. It projects complete Graph
-and Graph UI collapse state through Mind Map Projection, then renders property set
-state with Textual using placement calculated by Mind Map Logical Layout and Geometry.
-Mind Map Projection owns visibility and connection selection. Visualization draws
-the retained connections and reads application state without editing it.
+Visualization is a read-only terminal viewer. Graph UI supplies the selected
+layout for the effective active container, including the root graph. A missing
+or invalid container ancestry uses the same root fallback as Mind Map mode.
+The viewer supports Mind Map and Free Logical Layout.
 """
 
 from pathlib import Path
@@ -49,6 +48,13 @@ class VisualizationAPI(Protocol):
     their status foreground even when selected, with selection-color behind
     them. Colors do not alter glyphs, geometry, or navigation.
 
+    Free Layout uses the same canvas, text, edge, and status foregrounds.
+    Its borderless bodies use ``free-node-color-default`` and
+    ``free-selection-color``, with optional ``free-node-color-<color>`` and
+    ``free-node-color-<color>-selected`` backgrounds for the existing node
+    colors. Missing compact default and selection keys fall back to the
+    canvas and standard selection colors, respectively.
+
     The viewer retains the interfaces supplied to :func:`open_visualization`,
     but does not own, close, or modify them. Unless documented otherwise,
     methods are intended to be called from the same application/UI thread;
@@ -58,7 +64,7 @@ class VisualizationAPI(Protocol):
     def run(self) -> None:
         """Launch the Textual viewer and block until it exits.
 
-        Every graph node is rendered as a bordered main rectangle. When Graph
+        In Mind Map, every displayed node is rendered as a bordered main rectangle. When Graph
         UI's global ID-visibility setting is enabled, the rectangle is followed
         by one reserved row for its plain decimal ID. For each node, the viewer
         gets its property set from the retained ``Nodes``. It
@@ -86,9 +92,9 @@ class VisualizationAPI(Protocol):
           integer text. Absent or unconvertible text uses zero.
         - ``color``: Exact lowercase ``green``, ``red``, ``blue``,
           ``white``, ``gray``, ``orange``, and ``yellow`` select themed
-          border colors. An absent or unsupported value, or a missing
-          corresponding theme entry, uses the default border color for the
-          current selection state.
+          border colors in Mind Map and body backgrounds in Free Layout.
+          An absent or unsupported value, or a missing corresponding theme
+          entry, uses the default for the current layout and selection state.
         - ``status``: Exact lowercase ``none``, ``progress``, ``success``,
           ``warning``, and ``failure`` select the corresponding status
           indicator color. An absent or unsupported value uses ``none``.
@@ -113,8 +119,8 @@ class VisualizationAPI(Protocol):
         it uses ``NodeRender.title`` instead, allowing a copy node to inherit
         the title supplied by the node it copies. When
         ``NodeRender.override_title`` is true, the renderer title is used in
-        all cases. ``NodeRender.border_style`` selects the border.
-        The top-left border junction is replaced by the single-cell square
+        all cases. In Mind Map, ``NodeRender.border_style`` selects the
+        border. The top-left border junction is replaced by the single-cell square
         ``■`` for solid, dashed, and double borders. Its foreground color is determined by the
         property set status through the corresponding ``status-icon-color-*``
         theme key. The default values are gray, blue, green, yellow, and red
@@ -190,7 +196,7 @@ class VisualizationAPI(Protocol):
         collapsed indicator requires ``node_width >= 6`` so at least one title
         cell remains. A smaller width is invalid for that display snapshot and
         raises ``ValueError`` during opening or explicit refresh; polling keeps
-        the last valid snapshot. Visualization never widens the node.
+        the last valid snapshot. Mind Map keeps the configured width.
 
         Title text is rendered literally; Rich markup has no special
         meaning. Before wrapping, every explicit line-break sequence is
@@ -209,7 +215,7 @@ class VisualizationAPI(Protocol):
         truncation is required. An empty title leaves every interior row
         blank.
 
-        When ID visibility is enabled, the node ID is rendered independently
+        When ID visibility is enabled in Mind Map, the node ID is rendered independently
         of property set, node type, and title content. It is the complete
         untruncated decimal form
         of the ID, including a minus sign for a negative ID. It has no border
@@ -243,36 +249,95 @@ class VisualizationAPI(Protocol):
         ``node_width`` cells wide and ``node_height + 2`` rows high. It is the
         visible main rectangle itself, and ID length has no effect on geometry.
 
-        Render only the retained visible connections supplied by Visible
-        Graph. Use a shared line in the column gap for siblings with overlapping
+        In ``mind-map`` mode, render the retained visible connections supplied
+        by Mind Map Projection. Use a shared line in the column gap for siblings with overlapping
         connection ranges. Place a directional arrow on each child's branch,
         pointing left or right according to the original stored direction.
         Edges run at the height of the main rectangles and stop at occupied
         envelope boundaries. The complete occupied envelope takes visual precedence:
         edge cells that would overlap it are clipped or omitted, so an edge can
-        never obscure a main rectangle or ID. Edge routing beyond this
-        best-effort rendering is not part of the contract.
+        never obscure a main rectangle or ID.
 
         The content area is scrollable horizontally and vertically when the
         geometry exceeds the terminal viewport. Empty graphs launch as a
         usable empty viewer.
 
-        On every accepted snapshot, Visualization reads complete nodes and
+        In ``mind-map`` mode, Visualization reads complete nodes and
         edges from Nodes, along with type, membership, `weight`, and `h_weight` properties, and
         reads collapsed IDs and the active container ID from Graph UI. It
         passes these inputs to Mind Map Projection. The returned graph supplies
         the ordered visible forest for Mind Map Logical Layout and the visible edges
         and omission marks for rendering. Geometry converts the layout to
         physical rectangles.
-        Visualization reads titles for the returned nodes. Visibility
-        traversal and filtering remain exclusively
-        owned by Mind Map Projection. Collapse does not change occupied node sizes;
+        Visualization reads titles for the returned nodes. Mind Map Projection
+        owns visibility traversal. Collapse does not change occupied node sizes;
         collapsed and expanded nodes with the same ID-visibility setting have
         identical Geometry dimensions.
 
+        In ``free`` mode, scope the graph to the immediate members of the
+        active container. Read their ``free_x`` and ``free_y`` properties and
+        parse them with Python's ``int()``. If either value is absent or
+        cannot be converted, use ``(0, 0)`` for that node without writing it
+        to Nodes. Pass the effective coordinates of every immediate member
+        to Free Logical Layout for normalized logical positions. At a shared cell,
+        display the selected occupant if present or the lowest-ID occupant
+        otherwise. Use a bright red body background in either selection state
+        and use contrasting glyphs. Bold and underlined body text indicate
+        selection on red. A cell with one occupant uses the normal palette.
+        Expansion state, Mind Map projection,
+        and omitted-connection warnings have no display role in this mode.
+
+        Free Layout renders a borderless body of ``max(node_width, 8)``
+        columns and ``node_height`` rows. The minimum applies only to compact
+        display. Reserve one separator row in the canvas background whether
+        IDs are shown or hidden. An enabled ID is right-aligned in that row
+        and uses the selected or normal text styling. The shared envelope
+        width fits the body and every immediate member's complete ID,
+        including occupants hidden behind another node.
+        Use one envelope per logical cell, including empty cells, with four
+        terminal columns between adjacent envelopes.
+
+        On the first body row, place the type symbol at offset 1 and the
+        title at offset 3. Align every wrapped title row at the same offset,
+        with a title field eight columns narrower than the body. Preserve
+        the remaining cells as horizontal padding and indicator positions.
+        Use the resolved type's built-in symbol where known and ``·`` for
+        other types. Blend the symbol foreground 12 percent toward the
+        current node background. Translate the existing ``tilde_error``
+        border style into a white ``×`` on red at five cells from the right
+        edge. The next cell displays the independent status glyph ``◌``,
+        ``✓``, ``!``, or ``×`` for progress, success, warning, or failure.
+        There are no tree expansion glyphs. Title precedence and the Node
+        Types contract remain the same as in Mind Map.
+
+        Add two columns of canvas background on each horizontal side and
+        one row above and below the Free Layout content, including routed
+        edges. Keep this padding outside the occupied node envelopes.
+        Read coordinates without initializing, repairing, or persisting them.
+
+        Route all directed connections whose endpoints are displayed through
+        Free Layout Edge Routing, using the actual visible body rectangles
+        for the four side-center ports and body obstacles. Separator rows,
+        extra ID width, and canvas margins do not contribute to port geometry.
+        Reserve the cells where IDs can appear as separate obstacles, even
+        when IDs are hidden, so the separator stays in place and changing ID
+        visibility can reuse routes. Render orthogonal lines, rounded corners,
+        junctions, and crossings in the configured edge color. Place an arrow
+        pointing toward the target in the last free cell before its boundary.
+        The final cell touches the target body at its port without replacing
+        node content. Skip unroutable connections. When opposing arrows share
+        a cell, use ``↔`` or ``↕`` to show both. For other arrow conflicts,
+        use the axis of the first connection in node-ID order. The canvas
+        includes any exterior line cells, using a
+        viewport offset when needed. Node rectangles and their relative
+        positions remain fixed, and scrolling accounts for the canvas offset.
+
         While running, the viewer polls its retained graph, graph-UI, and node
         property set dependencies every 100 milliseconds.
-        Selection changes are redrawn using the current placement and
+        Changes to the active layout or free coordinates update placement
+        through the same refresh mechanism. Selecting another occupant of a
+        shared cell updates the displayed node and its connections. Selection changes
+        are redrawn using the current placement and
         automatically scrolled into view. When collapse expansion reveals a
         newly selected node, its visible projection and placement are updated
         before its complete envelope is scrolled into view. Graph topology changes trigger fresh
@@ -303,18 +368,16 @@ class VisualizationAPI(Protocol):
     ) -> None:
         """Replace the displayed snapshot after an external state change.
 
-        On every call, the viewer rereads complete nodes, edges, and relevant
-        properties from the retained ``Nodes`` API. It reads collapsed IDs,
-        selection, width, height, ID visibility, and the active container ID
-        from ``GraphUIAPI``. It projects the active graph with Mind Map Projection,
-        resolves each visible node type, and calls ``NodeType.render()`` for
+        On every call, the viewer rereads the current layout from ``GraphUIAPI``
+        and reads the relevant graph, presentation, and UI inputs for that
+        layout. It resolves each displayed node type and calls ``NodeType.render()`` for
         its border style. It never calls
         ``NodeType.execute()``. Text is rewrapped using the title precedence
         rules described in :meth:`VisualizationAPI.run` on every
         successful refresh, including after width, height, or property set
         changes.
 
-        With no arguments, the complete graph's nodes and edges must be
+        With no arguments, when remaining in ``mind-map`` mode, the complete graph's nodes and edges must be
         unchanged from the graph snapshot associated with the accepted
         placement. If graph
         topology has changed, ``ValueError`` is raised rather than silently
@@ -326,12 +389,21 @@ class VisualizationAPI(Protocol):
         node height, or ID visibility changes. Title changes alone leave the
         fixed occupied size unchanged.
 
-        When both ``logical_layout`` and ``geometry`` are supplied, the viewer
+        In ``free`` mode, the viewer calculates placement from current
+        membership and coordinates. Recalculate routes when displayed body
+        or ID obstacle bounds or connections between displayed nodes change. Reuse routes
+        across idle refreshes and selection or presentation changes that leave
+        those inputs intact. Toggling IDs in Free Layout only changes the
+        separator-row text. A layout switch recalculates placement
+        for the new mode unless the caller supplies Mind Map placement for
+        the newly selected ``mind-map`` mode.
+
+        In ``mind-map`` mode, when both ``logical_layout`` and ``geometry`` are supplied, the viewer
         accepts them as updated placement for the graph state read by this
         call, rereads all graph-UI and property set state, and schedules the
         display to be redrawn. Supplying only one of the two placement
-        arguments raises ``ValueError``. The method does not mutate any
-        supplied system.
+        arguments raises ``ValueError``. A complete placement pair is ignored
+        in ``free`` mode. The method does not mutate any supplied system.
 
         Newly supplied layout and geometry must each contain exactly the nodes
         currently returned by Mind Map Projection. Every geometry rectangle
@@ -348,9 +420,9 @@ class VisualizationAPI(Protocol):
         unchanged. When the ID exists, its main rectangle and, when visible,
         external ID must remain visually distinct from those of unselected nodes.
 
-        The caller must supply successfully recalculated visible layout and
-        geometry after complete Graph topology changes. Collapse-only changes
-        are recalculated by a no-argument refresh. ``refresh`` may be called before
+        When remaining in Mind Map mode after complete graph topology changes,
+        supply recalculated placement to explicit ``refresh``. Collapse-only
+        changes are recalculated by a no-argument refresh. ``refresh`` may be called before
         :meth:`run`; a successful call updates the snapshot that the viewer
         will display when launched.
         """
@@ -365,7 +437,7 @@ def measure_node_sizes(
     node_height: int = 1,
     show_node_ids: bool = True,
 ) -> dict[int, Size]:
-    """Return the exact occupied-envelope size required for each node.
+    """Return the exact Mind Map occupied-envelope size for each node.
 
     This is the visualization system's sizing step, not a placement, text-
     wrapping, or layout calculation. The result contains one ``Size`` for
@@ -419,8 +491,8 @@ def open_visualization(
     nodes: Nodes,
     graph_ui: GraphUIAPI,
     node_type_resolver: Callable[[str], NodeType],
-    logical_layout: MindMapLogicalLayoutAPI,
-    geometry: GeometryAPI,
+    logical_layout: MindMapLogicalLayoutAPI | None = None,
+    geometry: GeometryAPI | None = None,
     *,
     workspace_path: Path,
 ) -> VisualizationAPI:
@@ -429,11 +501,12 @@ def open_visualization(
     The caller supplies the absolute path of the workspace backing Nodes.
     The viewer passes it to every render context, including during refresh.
 
-    Opening reads complete graph nodes and edges, membership, type, and both weight
-    properties, and current Graph UI state including the active container ID.
-    It calculates Mind Map Projection, resolves visible node types, and calls
-    ``NodeType.render()``. It then accepts the supplied layout and geometry as
-    the initial visible display snapshot. The property set title is the primary
+    Opening reads the active layout, calculates the display state for that
+    mode, resolves displayed node types, and calls ``NodeType.render()``.
+    The optional Mind Map layout and geometry are supplied together. Opening
+    uses them in ``mind-map`` mode or calculates placement when they are
+    absent. In ``free`` mode, it calculates placement from stored coordinates.
+    The property set title is the primary
     source of text inside each node unless ``NodeRender.override_title`` is
     true. Missing or empty titles use the fallback described in
     :meth:`VisualizationAPI.run`. ``NodeRender.border_style``
@@ -441,7 +514,7 @@ def open_visualization(
     for refresh, but creates no persistence, opens no SQLite connection, and takes
     ownership of none of them.
 
-    The layout and geometry must each contain exactly the nodes currently
+    Supplied Mind Map placement must contain exactly the nodes currently
     returned by Mind Map Projection. Geometry rectangles are occupied envelopes
     rather than main-node rectangles, and their dimensions must match
     :func:`measure_node_sizes` for those node IDs using the supplied property set
@@ -457,8 +530,7 @@ def open_visualization(
     derives the right-aligned main rectangle, wrapped text, and plain ID from
     each accepted occupied envelope. Geometry remains unaware of all three.
 
-    The caller supplies the initial Mind Map Logical Layout and Geometry. If later
-    dependency reads or placement calculations fail, polling retains the
+    If later dependency reads or placement calculations fail, polling retains the
     last successful snapshot.
 
     This factory only constructs the public viewer. Application startup,

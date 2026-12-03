@@ -144,12 +144,16 @@ class FakeGraphUI:
     node_height: int = 1
     show_node_ids: bool = True
     collapsed_node_ids: set[int] = field(default_factory=set)
+    layout_id: str = "mind-map"
 
     def get_selected_node(self) -> int | None:
         return self.selected_node
 
     def get_active_container_id(self) -> str:
         return ""
+
+    def get_container_layout(self, container_id: str) -> str:
+        return self.layout_id
 
     def select_node(self, node_id: int | None) -> None:
         self.selected_node = node_id
@@ -563,6 +567,64 @@ def style_at(rendered_text: Text, width: int, x: int, y: int) -> object:
         if span.start <= offset < span.end:
             return span.style
     return None
+
+
+def test_compact_free_layout_supports_existing_external_node_render_contract():
+    properties = {1: {"type": "external-custom", "free_x": "0", "free_y": "0"}}
+    nodes = FakeNodes([1], [], properties)
+    graph_ui = FakeGraphUI(node_width=16, layout_id="free")
+    custom_type = FakeNodeType(lambda _: "Fallback", border_style="double")
+    resolver = FakeNodeTypeResolver({"external-custom": custom_type})
+    viewer = open_nodes_visualization(nodes, graph_ui, resolver, workspace_path=TEST_WORKSPACE)
+
+    text, width, _ = rendered(viewer)
+    assert text.plain.splitlines()[1][2:18] == " · Fallback     "
+    assert style_at(text, width, 2, 1).bgcolor == Style(bgcolor="#1D2838").bgcolor
+    assert viewer._snapshot.rectangles[1] == Rect(0, 0, 16, 2)
+
+    graph_ui.layout_id = "mind-map"
+    viewer.refresh()
+    assert "╚" in rendered_plain(viewer)
+    assert viewer._snapshot.rectangles[1] == Rect(0, 0, 16, 4)
+    assert not custom_type.execute_calls
+
+
+def test_compact_minimum_width_only_affects_free_layout_geometry():
+    nodes = FakeNodes([1], [], {1: {"free_x": "0", "free_y": "0"}})
+    graph_ui = FakeGraphUI(node_width=5, layout_id="free")
+    viewer = open_nodes_visualization(
+        nodes, graph_ui, FakeNodeTypeResolver(), workspace_path=TEST_WORKSPACE,
+    )
+
+    assert viewer._snapshot.rectangles[1] == Rect(0, 0, 8, 2)
+    assert graph_ui.get_node_width() == 5
+    graph_ui.layout_id = "mind-map"
+    viewer.refresh()
+    assert viewer._snapshot.rectangles[1] == Rect(0, 0, 5, 4)
+
+
+def test_free_ports_follow_body_width_inside_an_unchanged_wide_id_envelope():
+    wide_id = 1234567890123456789
+    nodes = FakeNodes([wide_id, 2, 3], [(wide_id, 2), (wide_id, 3)], {
+        wide_id: {"free_x": "0", "free_y": "0"},
+        2: {"free_x": "1", "free_y": "0"},
+        3: {"free_x": "0", "free_y": "1"},
+    })
+    graph_ui = FakeGraphUI(node_width=12, layout_id="free")
+    viewer = open_nodes_visualization(
+        nodes, graph_ui, FakeNodeTypeResolver(), workspace_path=TEST_WORKSPACE,
+    )
+
+    before = viewer._snapshot
+    assert before.free_routes[0].points == ((18, 0), (30, 0))
+    assert before.free_routes[1].points[0] != (12, 0)  # The long ID blocks the bottom port.
+    assert str(wide_id) in rendered_rows(viewer)[1 - before.canvas.y]
+
+    graph_ui.set_node_width(13)
+    viewer.refresh()
+    after = viewer._snapshot
+    assert after.rectangles == before.rectangles
+    assert after.free_routes[0].points == ((18, 0), (29, 0))
 
 
 def viewer_with_rectangles(

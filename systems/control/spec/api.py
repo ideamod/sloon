@@ -22,14 +22,19 @@ Terminal interaction contract:
   stored. Enter passes the exact input through ``set_selected_tags`` and Escape
   cancels without modifying the property set. While open, typed keys do not
   trigger normal-mode shortcuts.
-- In normal mode, Up Arrow increases the selected node's property set weight by
-  one and Down Arrow decreases it by one. These operations keep selection on
-  the same node and immediately affect subsequent logical-layout calculation.
-- In normal mode, Left Arrow increases the selected node's ``h_weight`` by
-  one and Right Arrow decreases it by one. Use zero when the stored value
-  is missing or invalid. Persist each step through ``set_selected_h_weight``
-  so Mind Map Projection can reflect the new root and the node stays selected.
-  In text inputs, these arrows move the cursor.
+- ``:layout mind-map`` and ``:layout free`` set the active container's layout,
+  including at root. Missing or unsupported layout names leave state intact.
+- In normal mode with ``mind-map`` active, Up Arrow increases the selected
+  node's weight by one and Down Arrow decreases it by one. Left Arrow
+  increases ``h_weight`` by one and Right Arrow decreases it by one. Use zero
+  for missing or invalid weights. These operations keep selection on the
+  same node and preserve the existing weight-based projection behavior.
+- In normal mode with ``free`` active, Left and Right Arrow subtract or add
+  one to ``free_x``, respectively. Up and Down Arrow subtract or add one to
+  ``free_y``, respectively. The selected node stays selected. Arrow keys keep
+  their input and search behavior while an input is open. The ``h``, ``j``,
+  ``k``, and ``l`` keys navigate selection in the active layout through
+  ``move`` and leave node coordinates intact.
 - The exact command ``:weight`` opens a single-line input prefilled with the
   selected node's decimal weight. Enter stores a valid signed integer through
   ``set_selected_weight``; invalid input changes nothing. Escape cancels.
@@ -118,6 +123,34 @@ Terminal interaction contract:
 - The command ``:color`` opens an input prefilled with the selected node's
   color. ``:color <value>`` sets it inline. Use ``none`` or submit an empty
   color input to restore the default.
+
+Internal free layout coordinate initialization
+
+``_initialize_free_coordinates`` initializes the immediate members of a
+specified container. Use the container's decimal node ID as text, or the empty
+string for root. Reject an invalid container ID with ValueError before writing
+coordinates. Only edges between immediate members participate. Use the
+complete Mind Map projection and logical layout, regardless of persisted
+collapse state. Use global columns and add the preceding components' logical
+row counts to each local row.
+
+A node is already initialized if both ``free_x`` and ``free_y`` parse with
+``int``. Reserve all such cells before assigning any coordinates and preserve
+the original values verbatim, even when existing nodes share a cell. If either
+property is missing or invalid, write both as integer strings. Process nodes
+in Mind Map component order, then by column and row within each component.
+Prefer the node's Mind Map cell. When occupied, search the integer grid by
+increasing Manhattan distance, breaking ties by smaller row then smaller
+column. Reserve each assigned cell before processing the next node.
+For Free Layout navigation and movement, an incomplete pair has effective
+coordinates ``(0, 0)``. This fallback does not initialize stored properties.
+Explicit initialization for layout switching, creation, and paste continues
+to use the placement rules above.
+
+Read and write within one Nodes transaction. A failure propagates and rolls
+back all coordinate writes. Empty containers and containers whose members
+are all initialized require no writes. Preserve weights, connections,
+container membership, selection, and expansion state.
 """
 
 from __future__ import annotations
@@ -278,19 +311,69 @@ class ControlAPI(Protocol):
         """
         ...
 
+    def get_active_layout(self) -> str:
+        """Return the Graph UI layout for the effective active container.
+
+        Use the root graph when the active container ID or ancestry is invalid.
+        Defaults and persistence follow the Graph UI contract.
+        """
+        ...
+
+    def set_active_layout(self, layout_id: str) -> None:
+        """Set the effective active container's layout to ``mind-map`` or ``free``.
+
+        For ``free``, initialize coordinates before persisting the layout in
+        Graph UI. Both steps share one Nodes transaction. An initialization
+        or persistence failure propagates and rolls back both steps. An
+        unsupported layout raises ValueError. Preserve selection, expansion,
+        weights, and valid coordinate pairs. Switching to ``mind-map`` keeps
+        all stored coordinates as they are.
+        """
+        ...
+
+    def move_selected_free(self, direction: Direction) -> int | None:
+        """Move the selected immediate member one cell in the free layout.
+
+        Return None without changes if the active layout is ``mind-map`` or
+        there is no selected immediate member. If either coordinate is missing
+        or invalid, move from effective coordinates ``(0, 0)`` and persist
+        both resulting coordinates as integer strings.
+        Allow any integer cell, including occupied and negative cells.
+        Only the selected node's coordinates may change.
+
+        Movement uses one Nodes transaction. A failure propagates and rolls
+        back all coordinate writes. Return the moved
+        node's ID and preserve selection, expansion, weights, connections,
+        and container membership.
+        """
+        ...
+
     def move(self, direction: Direction) -> int | None:
-        """Move selection using the current logical layout.
+        """Move selection in the requested direction in the active layout.
 
-        Recalculate Mind Map Projection from current graph and collapsed state, then
-        calculate Mind Map Logical Layout from that visible projection.
+        In ``mind-map`` mode, recalculate Mind Map Projection from the current
+        graph and collapse state, then calculate Mind Map Logical Layout from
+        the visible projection. If no visible graph node is selected, select
+        the first display root.
 
-        If no visible graph node is selected, select and return the first
-        display root.
+        In ``free`` mode, read the immediate members' current ``free_x`` and
+        ``free_y`` values. Include every immediate member, using ``(0, 0)``
+        if either value is missing or fails Python's ``int()`` conversion.
+        Include all nodes sharing a cell. Right and
+        Down select the next higher node ID in the current cell when one
+        exists. Left and Up select the next lower ID. Continue spatial
+        navigation when there is no such ID. Ignore connections and expansion
+        state. For spatial navigation, prefer the
+        nearest node on the same row for Left and Right or on the same column
+        for Up and Down. Otherwise choose the nearest node in the strict
+        directional half-plane by Manhattan distance. Break equal distances
+        by ascending node ID. If the stored selection is absent from the
+        active container, select its lowest immediate member ID.
 
-        If there is no node in the requested direction,
-        keep and return the current selection.
-
-        Return None if the visible graph is empty.
+        Keep and return the current visible selection if there is no candidate
+        in that direction. Return None without changing stored selection if
+        nothing is displayed. The only persisted change is to Graph UI
+        selection when the selected node changes.
         """
         ...
 
@@ -313,7 +396,18 @@ class ControlAPI(Protocol):
         Create an edge:
             selected -> new
 
-        Reveal, select, and return the new node.
+        In Free Layout, the selected node must be an immediate member of the
+        active container. Initialize any incomplete coordinate pairs with
+        the existing initializer before placement. Place the new node one
+        column to the right of the selected node. Prefer the selected row
+        ``y``, then search that column in order ``y + 1``, ``y - 1``,
+        ``y + 2``, ``y - 2``, and so on. Reserve cells occupied by all
+        immediate members and preserve their valid coordinates. Persist
+        initialization, the new node, its coordinates, and the connection
+        in one Nodes transaction. Select and return the new node without
+        changing expansion state.
+
+        In Mind Map, reveal, select, and return the new node.
 
         If no existing node is selected, return None
         without changing anything.
@@ -326,7 +420,9 @@ class ControlAPI(Protocol):
         Create an edge:
             new -> selected
 
-        Reveal, select, and return the new node.
+        Apply the same placement rules, transaction, and selection behavior
+        as :meth:`create_output`. In Free Layout use the column one to the
+        left of the selected node.
 
         If no existing node is selected, return None
         without changing anything.
@@ -607,8 +703,25 @@ class ControlAPI(Protocol):
         The root's source membership identifies the top-level graph. Assign
         its members to the active graph, omitting container_id at root.
         Remap other membership IDs to newly created containers. Preserve
-        every other property verbatim, including param and arbitrary text
-        references. Return the new root ID and preserve selection and UI state.
+        properties verbatim, including param and arbitrary text references,
+        except for top-level free coordinates as described below. Return the
+        new root ID and preserve selection and UI state.
+
+        In Free Layout, initialize any incomplete coordinate pairs among the
+        destination's existing immediate members before creating the fragment.
+        For one top-level node, use output-node placement and replace its
+        copied coordinates. For multiple top-level nodes, keep their relative
+        positions if their coordinate pairs are valid and unique. Otherwise
+        derive relative positions from the fully expanded Mind Map layout of
+        the fragment's top-level nodes and the edges between them.
+
+        Translate all top-level nodes together so the root is one column to
+        the right of the selected node. Try the selected node's row, then root
+        row offsets ``+1``, ``-1``, ``+2``, ``-2``, and so on until every
+        translated cell is free of existing immediate members. Preserve the
+        valid positions of existing members and the original coordinates of
+        copied descendants. Commit initialization, placement, membership,
+        and connections together in the paste transaction.
 
         Return None for invalid clipboard text or when no existing node in the
         active graph is selected. Reject unknown formats and versions,

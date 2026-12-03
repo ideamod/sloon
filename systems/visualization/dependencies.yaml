@@ -1,4 +1,6 @@
 dependencies:
+  - free_layout/edge_routing
+  - free_layout/logical_layout
   - geometry
   - graph_ui
   - mind_map/logical_layout
