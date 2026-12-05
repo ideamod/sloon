@@ -28,7 +28,10 @@ def route_edges(
     tie. Channel and clearance preferences never make a route invalid.
 
     Resolve remaining ties deterministically, independently of the order in
-    which node bounds are supplied. Routes may leave the rectangle
+    which node bounds are supplied. Different equally scored routes may be
+    selected by different routing strategies. A geometric shortcut may return
+    a route only when its length and turn count are optimal across all usable
+    port pairs and it honors the bend preferences above. Routes may leave the rectangle
     enclosing the nodes. Route each connection independently, allowing
     routes to cross or share segments and ports. Multiple edges, cycles, and edges in
     both directions are supported. An unroutable connection has points=None.

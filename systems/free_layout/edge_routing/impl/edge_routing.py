@@ -4,25 +4,20 @@ from functools import cache
 from heapq import heappop, heappush
 
 from ..spec.schema import Connection, EdgeRoute, NodeBounds, Point
+from .segment_routing import _Cost, _DIRECTIONS, _gap_centers, _Path, _SegmentRouter, _side_centers
 
 
-_DIRECTIONS = ((-1, 0), (0, -1), (1, 0), (0, 1))
+_CLEARANCE_RINGS = (
+    _DIRECTIONS,
+    ((-2, 0), (0, -2), (2, 0), (0, 2), (-1, -1), (-1, 1), (1, -1), (1, 1)),
+)
 _START = -1
 _State = tuple[Point, int]
-_Cost = tuple[int, int, int, int]
-_Path = tuple[_Cost, tuple[Point, ...]]
 _Ports = dict[Point, set[int]]
 
 
 def _grid_axis(coordinates: Iterable[int], spans: Iterable[tuple[int, int]]) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    # Merge projected node bands, keeping both middle grid lines of each gap.
-    centers = []
-    end = None
-    for left, right in sorted(spans):
-        if end is not None and left > end + 1:
-            centers.append(end + left)  # Twice the center of the open gap.
-        end = right if end is None else max(end, right)
-
+    centers = _gap_centers(spans)
     # Keep port and obstacle lines and nearby clearance options. Long
     # unobstructed runs between kept lines become weighted grid steps.
     lines = {value + offset for value in coordinates for offset in range(-3, 4)}
@@ -33,13 +28,6 @@ def _grid_axis(coordinates: Iterable[int], spans: Iterable[tuple[int, int]]) -> 
     return axis, costs
 
 
-def _side_centers(rect: NodeBounds) -> tuple[Point, ...]:
-    center_x = (rect.left + rect.right) // 2
-    center_y = (rect.top + rect.bottom) // 2
-    # Match the outward headings in _DIRECTIONS.
-    return ((rect.left, center_y), (center_x, rect.top), (rect.right, center_y), (center_x, rect.bottom))
-
-
 @dataclass
 class _Grid:
     columns: tuple[int, ...]
@@ -48,7 +36,8 @@ class _Grid:
     row_costs: tuple[int, ...]
     occupied: dict[Point, int | None]
     attachments: dict[int, _Ports]
-    bounds: tuple[NodeBounds, ...]
+    column_indices: dict[int, int]
+    row_indices: dict[int, int]
     bend_costs: dict[Point, tuple[int, int]] = field(default_factory=dict)
 
     def point(self, cell: Point) -> Point:
@@ -68,15 +57,24 @@ class _Grid:
     def bend_cost(self, cell: Point) -> tuple[int, int]:
         if cell not in self.bend_costs:
             column, row = cell
-            x, y = self.point(cell)
-            clearance = min(
-                max(rect.left - x, x - rect.right, 0) + max(rect.top - y, y - rect.bottom, 0)
-                for rect in self.bounds
-            )
             self.bend_costs[cell] = (
-                self.column_costs[column] + self.row_costs[row], max(0, 3 - clearance),
+                self.column_costs[column] + self.row_costs[row], self._clearance_penalty(cell),
             )
         return self.bend_costs[cell]
+
+    def _clearance_penalty(self, cell: Point) -> int:
+        if cell in self.occupied:
+            return 3
+        x, y = self.point(cell)
+        # Clamping a grid point to a rectangle gives a nearest occupied point.
+        # Both clamped coordinates are kept grid lines, since every rectangle
+        # boundary is retained. Only physical distances one and two can score.
+        for distance, offsets in enumerate(_CLEARANCE_RINGS, start=1):
+            for dx, dy in offsets:
+                nearby = (self.column_indices.get(x + dx), self.row_indices.get(y + dy))
+                if nearby in self.occupied:
+                    return 3 - distance
+        return 0
 
 
 def _build_grid(bounds: Mapping[int, NodeBounds]) -> _Grid:
@@ -106,7 +104,7 @@ def _build_grid(bounds: Mapping[int, NodeBounds]) -> _Grid:
             cell = (column_indices[x], row_indices[y])
             if occupied[cell] == node:
                 attachments[node].setdefault(cell, set()).add(heading)
-    return _Grid(columns, rows, column_costs, row_costs, occupied, attachments, tuple(bounds.values()))
+    return _Grid(columns, rows, column_costs, row_costs, occupied, attachments, column_indices, row_indices)
 
 
 def _route_points(grid: _Grid, end: _State, previous: dict[_State, _State]) -> tuple[Point, ...]:
@@ -233,9 +231,14 @@ def route_edges(
     if not edges:
         return ()
 
-    grid = _build_grid(bounds)
+    segments = _SegmentRouter(bounds, {node for edge in edges for node in edge})
+    grid = None
     results = []
     for source, target in edges:
-        path = _route_connection(grid, source, target)
+        path = segments.route(source, target)
+        if path is None:
+            if grid is None:
+                grid = _build_grid(bounds)
+            path = _route_connection(grid, source, target)
         results.append(EdgeRoute((source, target), path[1] if path is not None else None))
     return tuple(results)
