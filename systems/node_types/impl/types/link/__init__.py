@@ -1,5 +1,8 @@
 """Link node type implementation."""
 
+import subprocess
+from threading import Thread
+
 from ....spec.api import NodeContext, NodeRender
 
 
@@ -16,7 +19,17 @@ class _LinkNodeType:
         return "\n".join(filter(None, (param, note)))
 
     def execute(self, context: NodeContext) -> None:
-        raise NotImplementedError
+        param = context.nodes.get(context.node_id, "param", "")
+        if not param:
+            return
+
+        process = subprocess.Popen(
+            ["open", "--", param],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        Thread(target=process.wait, daemon=True).start()
 
 
 node_type = _LinkNodeType()

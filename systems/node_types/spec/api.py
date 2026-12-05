@@ -230,6 +230,18 @@ two newline characters. Return the empty string if there are no nonempty
 results. Prompt construction performs no graph writes, CLI invocations,
 rendering, or node execution.
 
+Link
+----
+The built-in ``link`` renders the stored title with a solid border and uses
+an empty title when the property is absent. Its agent input follows the
+rules below.
+
+On execution, read the current ``param``. If it is missing or empty, return
+without launching a process. Otherwise, start macOS ``open`` with the exact
+stored text as one operand. End option parsing before the operand and pass
+arguments directly without a shell. Return without waiting for the process
+to exit. Execution does not use Sessions or modify the graph.
+
 Cmd Session
 -----------
 The built-in ``cmd-session`` renders the current stored ``title`` with a solid
@@ -298,8 +310,9 @@ The Node Types contract test suite must:
 - Test shared infrastructure: resolver, discovery, protocol,
   context, fallback, and error handling.
 - Test the behavior of void, text, copy, container, and external_node.
+- Test Link execution, including the missing and empty parameter cases.
 - Test agent input from every built-in and from a discovered user package.
-- Not require other dedicated behavioral tests for file, link, agent, or
+- Not require other dedicated behavioral tests for file, agent, or
   future custom types.
 - Allow custom types to maintain independent test suites.
 """

@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
-from threading import Barrier, Event
+from threading import Barrier, Event, current_thread
 from unittest.mock import Mock
 
 import pytest
@@ -283,6 +283,61 @@ def test_builtin_agent_input_returns_only_requested_properties(context, identifi
     assert nodes.get_all(context.node_id) == stored
     assert nodes.list_nodes() == [context.node_id]
     assert nodes.list_edges() == []
+
+
+def test_link_opens_current_param_as_one_operand_without_waiting_in_control(context, monkeypatch):
+    link = resolve_node_type("link")
+    nodes = context.nodes
+    nodes.set(context.node_id, "title", "Project link")
+    neighbor = nodes.create_node()
+    nodes.connect(context.node_id, neighbor)
+
+    wait_called = Event()
+    waiting_threads = []
+
+    def wait():
+        waiting_threads.append(current_thread())
+        wait_called.set()
+
+    launch = Mock(return_value=Mock(wait=wait))
+    session_execute = Mock()
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(sessions, "execute", session_execute)
+
+    for param in ("https://example.com/a path?value=$name&other='x'", "-file name; $(echo literal) "):
+        nodes.set(context.node_id, "param", param)
+        stored = nodes.get_all(context.node_id)
+        assert link.render(context) == NodeRender("Project link", "solid")
+        assert link.get_agent_input(context) == param
+        launch.assert_not_called()
+
+        assert link.execute(context) is None
+
+        launch.assert_called_once()
+        assert launch.call_args.args == (["open", "--", param],)
+        assert launch.call_args.kwargs.get("shell", False) is False
+        assert wait_called.wait(timeout=5)
+        assert waiting_threads[-1] is not current_thread()
+        assert nodes.get_all(context.node_id) == stored
+        assert nodes.list_nodes() == [context.node_id, neighbor]
+        assert nodes.list_edges() == [(context.node_id, neighbor)]
+        launch.reset_mock()
+        wait_called.clear()
+
+    session_execute.assert_not_called()
+
+
+@pytest.mark.parametrize("properties", [{}, {"param": ""}])
+def test_link_with_missing_or_empty_param_does_not_launch(context, monkeypatch, properties):
+    for key, value in properties.items():
+        context.nodes.set(context.node_id, key, value)
+    launch = Mock()
+    monkeypatch.setattr(subprocess, "Popen", launch)
+
+    assert resolve_node_type("link").execute(context) is None
+
+    launch.assert_not_called()
+    assert context.nodes.get_all(context.node_id) == properties
 
 
 @pytest.mark.parametrize(
