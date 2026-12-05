@@ -38,8 +38,9 @@ row means expanded. Repeating an insert or delete is idempotent.
 
 Each row in graph_ui_container_layouts stores an explicit layout selection.
 The key is the exact UTF-8 bytes of the textual container ID, with an empty
-key for the root graph. An absent row defaults to "mind-map". Each container
-is looked up independently. Existing workspaces start with an empty table.
+key for the root graph. An absent row or table defaults to "mind-map". Each
+container is looked up independently. The first layout write creates the
+table and persists the setting in one transaction.
 
 Graph UI tables are independent of the graph's node table and its lifecycle.
 """

@@ -236,6 +236,8 @@ def _execute(arguments: argparse.Namespace) -> Any:
     storage = Storage.open(workspace)
     try:
         connection = storage.connection()
+        if arguments.command == "visualize":
+            connection.execute("PRAGMA query_only = ON")
         nodes = Nodes(connection)
         if arguments.command in {"control", "visualize"}:
             graph_ui = open_graph_ui(connection)

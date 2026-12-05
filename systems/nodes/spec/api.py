@@ -36,8 +36,9 @@ class Nodes:
     """Procedural persistent graph API.
 
     Construction receives a caller-owned SQLite connection with foreign-key
-    enforcement enabled. Nodes creates its three current tables when necessary
-    and does not inspect, version, repair, or migrate historical schemas. It
+    enforcement enabled. Nodes creates its three current tables when necessary.
+    When all three exist, construction requires no write transaction and works
+    with writes disabled. Nodes does not version, repair, or migrate schemas. It
     never opens or closes the connection. Instances are intended for use in
     the connection's thread. Calls that reach the connection propagate
     SQLite's closed-connection error, including ``get_many()`` with no node IDs.

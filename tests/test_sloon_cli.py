@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import closing
 import json
 from pathlib import Path
@@ -599,6 +600,56 @@ def test_application_entry_points_receive_composed_consumers_and_close_storage(
     assert sloon.main(["--workspace", "home.sloon", command]) == 0
     with pytest.raises(sqlite3.ProgrammingError):
         captured["nodes"].list_nodes()
+
+
+@pytest.mark.parametrize("layout", ["mind-map", "free"])
+def test_visualization_starts_with_sqlite_writes_disabled(tmp_path, monkeypatch, layout):
+    from systems.node_types.impl import resolver
+    from systems.visualization import app as application
+    from systems.visualization.impl.visualization import _GraphCanvas, _VisualizationApp
+
+    monkeypatch.setattr(resolver, "_registry", None)
+    monkeypatch.chdir(tmp_path)
+    assert sloon.main(["init", "home"]) == 0
+    workspace = tmp_path / "home.sloon"
+    database = workspace / "workspace.db"
+    storage = Storage.open(workspace)
+    try:
+        connection = storage.connection()
+        nodes = Nodes(connection)
+        node_id = nodes.create_node(title="Graph", free_x="0", free_y="0")
+        ui = open_graph_ui(connection)
+        ui.set_node_width(16)
+        if layout == "free":
+            ui.set_container_layout("", "free")
+        else:
+            assert connection.execute(
+                "SELECT name FROM sqlite_schema WHERE name = 'graph_ui_container_layouts'"
+            ).fetchone() is None
+    finally:
+        storage.close()
+    before = database.read_bytes()
+
+    start_viewer = application.main
+
+    def check_read_only(nodes, graph_ui, workspace_path):
+        with pytest.raises(sqlite3.OperationalError, match="readonly database"):
+            nodes.set(node_id, "title", "Changed")
+        start_viewer(nodes, graph_ui, workspace_path)
+
+    def run_headless(viewer):
+        async def exercise():
+            async with viewer.run_test():
+                rendered = viewer.query_one(_GraphCanvas).render().plain
+                assert "Graph" in rendered
+                assert ("┐" in rendered) == (layout == "mind-map")
+
+        asyncio.run(exercise())
+
+    monkeypatch.setattr(application, "main", check_read_only)
+    monkeypatch.setattr(_VisualizationApp, "run", run_headless)
+    assert sloon.main(["--workspace", str(workspace), "visualize"]) == 0
+    assert database.read_bytes() == before
 
 
 def test_visualization_launcher_reports_invalid_installed_node_type(

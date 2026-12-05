@@ -293,6 +293,13 @@ def _configure_schema(connection: sqlite3.Connection) -> None:
     enabled = connection.execute("PRAGMA foreign_keys").fetchone()
     if enabled is None or enabled[0] != 1:
         raise sqlite3.DatabaseError("SQLite foreign-key enforcement is unavailable")
+    existing_tables = connection.execute(
+        "SELECT count(*) FROM main.sqlite_schema WHERE type = 'table' "
+        "AND name IN ('graph_nodes', 'graph_edges', 'node_properties')"
+    ).fetchone()[0]
+    if existing_tables == 3:
+        return
+
     transaction_was_active = connection.in_transaction
     savepoint = "nodes_table_setup"
     try:

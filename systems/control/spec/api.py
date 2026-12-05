@@ -770,15 +770,13 @@ def open_control(
     """Open graph controls over existing system APIs.
 
     Dependencies:
-        Graph:
-            Graph structure and mutations.
-
         Graph UI:
-            Active container ID, selection, global node dimensions, and
-            collapsed node IDs.
+            Active container ID, per-container layout, selection, global node
+            dimensions, and collapsed node IDs.
 
         Nodes:
-            Persisted node type, parameter, and title.
+            Graph structure and mutations, including stored node properties
+            and Free Layout coordinates.
 
         Node Type resolver:
             Resolve and execute node behavior through the public
@@ -789,9 +787,10 @@ def open_control(
 
     Control does not own the dependencies or their connections.
 
-    Selection validation and directional movement use Mind Map Projection as the
-    single source of visible nodes and edges. Directional movement recalculates
-    Mind Map Logical Layout from that projection.
+    Mind Map directional movement uses the visible graph from Mind Map
+    Projection and recalculates Mind Map Logical Layout. Free Layout
+    directional movement uses the coordinates of the active container's
+    immediate members.
 
     Control does not render nodes, calculate physical
     geometry, or route edges.

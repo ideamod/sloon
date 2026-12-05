@@ -57,11 +57,15 @@ with no incoming connections in their component, then the smallest node ID.
 Enter `0` to clear the property. Use `:weight` for vertical ordering of
 components and branches.
 
-| Control shortcut | Action |
-| --- | --- |
-| Left Arrow / Right Arrow | Increase / decrease `h_weight` by 1 |
-| Up Arrow / Down Arrow | Increase / decrease `weight` by 1 |
-| `h` / `j` / `k` / `l` | Move selection left / down / up / right |
+Use `:layout free` to switch the active container to Free Layout and
+`:layout mind-map` to switch it back. The root graph and each container save
+their layout independently and default to Mind Map.
+
+| Control shortcut | Mind Map | Free Layout |
+| --- | --- | --- |
+| Left Arrow / Right Arrow | Increase / decrease `h_weight` by 1 | Move the selected node one cell left / right |
+| Up Arrow / Down Arrow | Increase / decrease `weight` by 1 | Move the selected node one cell up / down |
+| `h` / `j` / `k` / `l` | Move selection left / down / up / right | Move selection left / down / up / right |
 
 The selected-node panel updates automatically as the selection or its
 properties change. Scroll the panel to read longer text.

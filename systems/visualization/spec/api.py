@@ -4,6 +4,9 @@ Visualization is a read-only terminal viewer. Graph UI supplies the selected
 layout for the effective active container, including the root graph. A missing
 or invalid container ancestry uses the same root fallback as Mind Map mode.
 The viewer supports Mind Map and Free Logical Layout.
+The visualization command opens initialized workspaces with SQLite writes
+disabled. A workspace without a layout settings table uses Mind Map without
+changing its schema.
 """
 
 from pathlib import Path

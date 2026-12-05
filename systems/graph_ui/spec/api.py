@@ -40,7 +40,8 @@ class GraphUIAPI(Protocol):
 
         Use "" for the root graph. A container without an explicit setting
         returns "mind-map" regardless of the active container or any parent's
-        setting. Reading does not create or modify records.
+        setting. If the layout settings table is absent, return the same
+        default. Reading does not change the schema or records.
 
         Reject non-strings and strings that cannot be UTF-8 encoded with
         ValueError. Graph UI does not check whether the container exists.
@@ -53,7 +54,9 @@ class GraphUIAPI(Protocol):
         Use the same container ID rules as get_container_layout. Raise
         ValueError for unsupported layout IDs or invalid container IDs and
         leave state unchanged. This changes only the specified container's
-        layout setting. Join an active transaction or commit before returning.
+        layout setting. Create the layout table if needed in the same
+        transaction as the setting. Join an active transaction or commit
+        before returning.
         """
         ...
 
@@ -126,8 +129,9 @@ class GraphUIAPI(Protocol):
 def open_graph_ui(connection: sqlite3.Connection) -> GraphUIAPI:
     """Open persistent graph UI state using an existing connection.
 
-    Create the graph UI tables if they do not exist and preserve existing
-    state. The graph UI borrows the supplied connection but does not own or
+    Create the parameters and collapsed-node tables if needed and preserve
+    existing state. The layout table is created on the first layout write.
+    The graph UI borrows the supplied connection but does not own or
     close it. It uses its own tables and does not inspect or modify graph data.
     Mutations commit when no transaction was active on entry; otherwise they
     join the caller's transaction without committing or rolling it back.

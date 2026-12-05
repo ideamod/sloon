@@ -90,25 +90,35 @@ class _GraphUI:
 
     def get_container_layout(self, container_id: str) -> str:
         encoded = _encode_container_id(container_id)
-        row = self._connection.execute(
-            "SELECT layout_id FROM graph_ui_container_layouts WHERE container_id = ?",
-            (encoded,),
-        ).fetchone()
+        try:
+            row = self._connection.execute(
+                "SELECT layout_id FROM graph_ui_container_layouts WHERE container_id = ?",
+                (encoded,),
+            ).fetchone()
+        except sqlite3.OperationalError as error:
+            if str(error) != "no such table: graph_ui_container_layouts":
+                raise
+            return "mind-map"
         return "mind-map" if row is None else row[0]
 
     def set_container_layout(self, container_id: str, layout_id: str) -> None:
         encoded = _encode_container_id(container_id)
         if not isinstance(layout_id, str) or layout_id not in ("mind-map", "free"):
             raise ValueError("layout ID must be 'mind-map' or 'free'")
-        transaction_was_active = self._connection.in_transaction
-        self._connection.execute(
-            "INSERT INTO graph_ui_container_layouts (container_id, layout_id) "
-            "VALUES (?, ?) ON CONFLICT (container_id) DO UPDATE "
-            "SET layout_id = excluded.layout_id",
-            (encoded, layout_id),
-        )
-        if not transaction_was_active:
-            self._connection.commit()
+        self._connection.execute("SAVEPOINT graph_ui_layout_write")
+        try:
+            self._connection.execute(_CREATE_CONTAINER_LAYOUTS)
+            self._connection.execute(
+                "INSERT INTO graph_ui_container_layouts (container_id, layout_id) "
+                "VALUES (?, ?) ON CONFLICT (container_id) DO UPDATE "
+                "SET layout_id = excluded.layout_id",
+                (encoded, layout_id),
+            )
+            self._connection.execute("RELEASE graph_ui_layout_write")
+        except BaseException:
+            self._connection.execute("ROLLBACK TO graph_ui_layout_write")
+            self._connection.execute("RELEASE graph_ui_layout_write")
+            raise
 
     def get_node_width(self) -> int:
         row = self._connection.execute(
@@ -198,7 +208,6 @@ def open_graph_ui(connection: sqlite3.Connection) -> GraphUIAPI:
     transaction_was_active = connection.in_transaction
     connection.execute(_CREATE_PARAMS)
     connection.execute(_CREATE_COLLAPSED_NODES)
-    connection.execute(_CREATE_CONTAINER_LAYOUTS)
     if not transaction_was_active:
         connection.commit()
     return _GraphUI(connection)

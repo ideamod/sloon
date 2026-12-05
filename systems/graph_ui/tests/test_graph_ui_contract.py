@@ -144,6 +144,37 @@ class GraphUIContractTests(unittest.TestCase):
         self.assertEqual(reopened.get_container_layout("7"), "mind-map")
         self.assertEqual(reopened.get_container_layout("café"), "free")
 
+    def test_legacy_layout_reads_with_writes_disabled_leave_schema_unchanged(self) -> None:
+        self.connection.executescript(
+            "CREATE TABLE graph_ui_params (parameter TEXT PRIMARY KEY, value INTEGER NOT NULL);"
+            "CREATE TABLE graph_ui_collapsed_nodes (node_id INTEGER PRIMARY KEY);"
+        )
+        self.connection.execute("PRAGMA query_only = ON")
+        schema_version = self.connection.execute("PRAGMA schema_version").fetchone()
+
+        graph_ui = open_graph_ui(self.connection)
+
+        self.assertEqual(graph_ui.get_container_layout(""), "mind-map")
+        self.assertEqual(graph_ui.get_container_layout("17"), "mind-map")
+        self.assertEqual(self.connection.execute("PRAGMA schema_version").fetchone(), schema_version)
+
+    def test_first_layout_write_rolls_back_table_and_setting_with_callers_transaction(self) -> None:
+        graph_ui = open_graph_ui(self.connection)
+        schema_version = self.connection.execute("PRAGMA schema_version").fetchone()
+        self.connection.execute("BEGIN")
+
+        graph_ui.set_container_layout("", "free")
+        self.assertTrue(self.connection.in_transaction)
+        self.assertEqual(graph_ui.get_container_layout(""), "free")
+        self.connection.rollback()
+
+        self.assertEqual(self.connection.execute("PRAGMA schema_version").fetchone(), schema_version)
+        self.assertEqual(graph_ui.get_container_layout(""), "mind-map")
+        graph_ui.set_container_layout("", "free")
+        self.assertFalse(self.connection.in_transaction)
+        with closing(open_storage(self.database_path)) as observer:
+            self.assertEqual(open_graph_ui(observer).get_container_layout(""), "free")
+
     def test_nested_layouts_do_not_inherit_or_change_other_state(self) -> None:
         nodes = Nodes(self.connection)
         parent = nodes.create_node(type="container", title="Parent")
