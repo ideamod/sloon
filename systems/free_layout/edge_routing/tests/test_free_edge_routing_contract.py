@@ -121,8 +121,10 @@ def test_an_even_gap_uses_either_middle_column_deterministically():
 
     for route in routes:
         assert _assert_valid_route(bounds, route) == 16
-        assert len(route.points) == 4
-        assert route.points[1][0] == route.points[2][0] in (11, 12)
+    assert routes == (
+        EdgeRoute((1, 2), ((4, 2), (12, 2), (12, 3), (19, 3))),
+        EdgeRoute((2, 1), ((19, 3), (11, 3), (11, 2), (4, 2))),
+    )
     assert route_edges(dict(reversed(tuple(bounds.items()))), edges) == routes
 
 

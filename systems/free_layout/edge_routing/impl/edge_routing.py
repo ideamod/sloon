@@ -1,5 +1,6 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import cache
 from heapq import heappop, heappush
 
 from ..spec.schema import Connection, EdgeRoute, NodeBounds, Point
@@ -121,21 +122,47 @@ def _route_points(grid: _Grid, end: _State, previous: dict[_State, _State]) -> t
 def _shortest_path(
     grid: _Grid, starts: _Ports, targets: _Ports, *, loop_origin: Point | None = None,
 ) -> _Path | None:
-    # Dijkstra's state includes the incoming heading. Score channels at
-    # bends so lengthening an aligned leg does not change its channel score.
-    queue: list[tuple[_Cost, _State]] = []
+    if not starts:
+        return None
+
+    approaches = []
+    for target, sides in targets.items():
+        if target == loop_origin:
+            continue
+        for approach, side, step in grid.neighbors(target):
+            if side not in sides:
+                continue
+            # An occupied approach can only be used by a directly facing source port.
+            if approach in grid.occupied and (side + 2) % len(_DIRECTIONS) not in starts.get(approach, ()):
+                continue
+            x, y = grid.point(approach)
+            approaches.append((x, y, step))
+    if not approaches:
+        return None
+
+    @cache
+    def remaining_length(cell: Point) -> int:
+        # Ignore intervening obstacles while allowing for the required final step.
+        x, y = grid.point(cell)
+        return min(abs(x - tx) + abs(y - ty) + step for tx, ty, step in approaches)
+
+    # Accumulated penalties are lower bounds on the final penalties. If those
+    # bounds tie with a goal, a shorter prefix still sorts ahead of the goal.
+    # Equal-cost arrivals at a state come from the same cell and traveled
+    # length, so their predecessors keep the original score and state order.
+    queue: list[tuple[int, int, int, int, int, _State]] = []
     costs: dict[_State, _Cost] = {}
     previous: dict[_State, _State] = {}
     for start in starts:
         state = (start, _START)
         costs[state] = (0, 0, 0, 0)
-        heappush(queue, (costs[state], state))
+        heappush(queue, (remaining_length(start), 0, 0, 0, 0, state))
 
     while queue:
-        cost, state = heappop(queue)
+        _, turns, channel_cost, clearance_cost, length, state = heappop(queue)
+        cost = (length, turns, channel_cost, clearance_cost)
         if costs[state] != cost:
             continue
-        length, turns, channel_cost, clearance_cost = cost
         cell, heading = state
         if heading != _START and cell in targets:
             return cost, _route_points(grid, state, previous)
@@ -143,7 +170,8 @@ def _shortest_path(
         for following, direction, step in grid.neighbors(cell):
             if heading == _START and direction not in starts[cell]:
                 continue
-            if following in grid.occupied:
+            occupied = following in grid.occupied
+            if occupied:
                 incoming_side = (direction + 2) % len(_DIRECTIONS)
                 if following not in targets or incoming_side not in targets[following]:
                     continue
@@ -160,7 +188,8 @@ def _shortest_path(
             if known is None or candidate < known:
                 costs[next_state] = candidate
                 previous[next_state] = state
-                heappush(queue, (candidate, next_state))
+                estimate = candidate[0] if occupied else candidate[0] + remaining_length(following)
+                heappush(queue, (estimate, candidate[1], candidate[2], candidate[3], candidate[0], next_state))
     return None
 
 
