@@ -162,6 +162,16 @@ def resolve_node_type(type_name: str) -> NodeType:
     ...
 
 
+def delegated_execution_node(nodes: Nodes, node_id: int) -> int | None:
+    """Return the final member reached by built-in Container execution.
+
+    Follow the same immediate-member and exact tag rules as Container
+    execution. Return None for a non-container, a missing or ambiguous
+    member, or a cycle. Read the graph without running any node behavior.
+    """
+    ...
+
+
 """Public API contract for the Node Types system.
 
 Node Types provides extensible node behavior through independently

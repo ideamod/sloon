@@ -80,6 +80,64 @@ def input_keys(handle, keys):
         os.read(fd, 65536)
 
 
+@pytest.mark.parametrize("remove_owner", [False, True])
+def test_kill_closes_all_displays_of_worker_and_preserves_others(
+    tmux, monkeypatch, tmp_path, remove_owner,
+):
+    first, first_visual, first_control = interface(tmux, monkeypatch, "first")
+    second, second_visual, second_control = interface(tmux, monkeypatch, "second")
+    third, _, third_control = interface(tmux, monkeypatch, "third")
+    client = tmux.attach("first")
+    tmux.execute(tmp_path, 1, SHELL, tmp_path, source=first_control)
+    tmux.execute(tmp_path, 1, SHELL, tmp_path, source=second_control)
+    different_workspace = tmp_path / "different.sloon"
+    tmux.execute(different_workspace, 1, SHELL, tmp_path, source=third_control)
+    target_view, _ = viewer(tmux, first)
+    target_worker = worker(tmux, target_view)
+    other_view, other_pane = viewer(tmux, third)
+    other_worker = worker(tmux, other_view)
+    if remove_owner:
+        tmux.run("rename-session", "-t", target_view, "renamed-viewer")
+        tmux.run("kill-session", "-t", f"={SESSION}")
+        tmux.kill(tmp_path, 99, source=first_control)
+        assert SESSION not in tmux.run("list-sessions", "-F", "#{session_name}").splitlines()
+
+    tmux.kill(tmp_path, 1, source=first_control)
+
+    assert set(pane_ids(tmux, first)) == {first_visual, first_control}
+    assert set(pane_ids(tmux, second)) == {second_visual, second_control}
+    assert fmt(tmux, first, "#{pane_id}") == first_control
+    assert fmt(tmux, second, "#{pane_id}") == second_control
+    assert tmux.client_location(client) == "first:home"
+    assert viewer(tmux, third) == [other_view, other_pane]
+    assert other_pane in pane_ids(tmux, third)
+    assert worker(tmux, other_view) == other_worker
+    assert set(tmux.windows()) == {other_worker.split()[0]}
+
+    tmux.execute(tmp_path, 1, SHELL, tmp_path, source=first_control)
+    fresh_view, _ = viewer(tmux, first)
+    assert worker(tmux, fresh_view).split()[0] != target_worker.split()[0]
+
+
+def test_kill_of_last_worker_closes_embedded_pane(tmux, monkeypatch, tmp_path):
+    window, visual, control = interface(tmux, monkeypatch, "managed")
+    tmux.execute(tmp_path, 1, SHELL, tmp_path, source=control)
+    tmux.kill(tmp_path, 1, source=control)
+    assert set(pane_ids(tmux, window)) == {visual, control}
+    assert fmt(tmux, window, "#{pane_id}") == control
+
+
+def test_kill_preserves_repurposed_embedded_pane(tmux, monkeypatch, tmp_path):
+    window, _, control = interface(tmux, monkeypatch, "managed")
+    tmux.execute(tmp_path, 1, SHELL, tmp_path, source=control)
+    _, pane = viewer(tmux, window)
+    tmux.run("respawn-pane", "-k", "-t", pane, "/bin/sleep", "60")
+    process = fmt(tmux, pane, "#{pane_pid}")
+    tmux.kill(tmp_path, 1, source=control)
+    assert pane in pane_ids(tmux, window)
+    assert fmt(tmux, pane, "#{pane_pid} #{pane_dead}") == f"{process} 0"
+
+
 def test_lazily_views_legacy_worker_and_repeated_closure(tmux, monkeypatch, tmp_path):
     origin = tmux.attach("origin")
     workspace = tmp_path.resolve()

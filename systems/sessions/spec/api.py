@@ -103,6 +103,20 @@ selection, or disappear when their group has no windows. The next explicit
 execution for the removed identity creates a new worker. Worker exit or
 window deletion never triggers an automatic launch.
 
+Explicit worker termination
+---------------------------
+Terminate and remove the worker for the normalized workspace path and node
+ID, whether its command is running or has exited. A missing worker is a
+no-op, including on repeated requests, and creates no tmux resources.
+If the caller supplies a delegated node ID, check it only when the
+requested node has no worker. Keep both lookups under the same lock.
+Use the same server validation, serialization, discovery, and owner
+recovery as execution. Report ambiguous ownership and preserve unverifiable
+resources. Close the verified embedded Session panes displaying the worker
+in every managed interface. Preserve unrelated workers, viewers, windows,
+panes, and workspaces, and leave keyboard focus in Control when invoked
+there. The next execution for that identity launches a fresh worker.
+
 Report launch and presentation errors to the caller. A failed presentation
 leaves any successfully launched worker available for retry. Clean up
 incomplete viewer creation and preserve the previous display and focus
@@ -135,9 +149,8 @@ window according to normal tmux behavior. Operation outside tmux is
 unsupported. Unmanaged execution does not create an embedded viewer.
 
 Sessions uses tmux, its host's POSIX shell, and the Python standard
-library. Worker termination or restart on request, completion notifications,
-enumeration, scheduling, and recovery after server termination or machine
-restart are outside the contract.
+library. Completion notifications, enumeration, scheduling, and recovery
+after server termination or machine restart are outside the contract.
 """
 
 from collections.abc import Sequence
@@ -183,6 +196,16 @@ def execute(
     cwd: Path,
 ) -> None:
     """Launch or reuse a worker and present it according to the caller's pane."""
+    ...
+
+
+def kill(
+    workspace_path: Path,
+    node_id: int,
+    *,
+    delegated_node_id: int | None = None,
+) -> None:
+    """Terminate a running or exited worker and close its embedded displays."""
     ...
 
 
@@ -246,4 +269,9 @@ socket with real clients and PTYs for these managed behaviors.
   same socket has reused a pane ID. Inject a slow tmux request and verify
   bounded failure and independent progress on another socket in the same
   directory.
+- Kill running, exited, and missing workers, including repeated calls.
+  Close all embedded displays of the targeted worker, preserve unrelated
+  resources, and verify that the next execution creates a fresh worker.
+  Exercise concurrent kill and execute requests, surviving owner links,
+  and ownership conflicts on isolated tmux servers.
 """

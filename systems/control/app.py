@@ -202,7 +202,7 @@ class ControlApp(App[None]):
             "command",
             "type <value> | title [value] | status <value> | note | "
             "tags | agent_input | weight | h_weight | param [value] | color [value] | delete (d) | connect <id> | "
-            "disconnect [id] | layout <mind-map|free> | w<cells> | h<rows> | id",
+            "disconnect [id] | layout <mind-map|free> | w<cells> | h<rows> | kill | id",
         )
 
     def action_start_title(self) -> None:
@@ -530,6 +530,13 @@ class ControlApp(App[None]):
             self._show_status("No existing node is selected")
 
     def _run_command(self, value: str) -> None:
+        if value == "kill":
+            try:
+                self._control.kill_selected()
+            except Exception as error:
+                self._show_status(f"Could not terminate session: {error}")
+            return
+
         if value == "color":
             info = self._control.get_selected_info()
             if info is None:

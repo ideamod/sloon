@@ -7,9 +7,11 @@ from collections.abc import Callable
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
+from systems import sessions
 from systems.graph_ui.spec.api import GraphUIAPI
 from systems.mind_map.logical_layout import calculate_mind_map_layout
 from systems.nodes import NodeNotFoundError, Nodes, NodesError
+from systems.node_types import delegated_execution_node
 from systems.node_types.spec.api import NodeContext, NodeType
 from systems.mind_map.projection import (
     MindMapProjection,
@@ -746,6 +748,16 @@ class _Control:
             )
         )
         return True
+
+    def kill_selected(self) -> None:
+        selected = self._graph_ui.get_selected_node()
+        if selected is None:
+            return
+        delegate = delegated_execution_node(self._nodes, selected)
+        if delegate is None:
+            sessions.kill(self._workspace_path, selected)
+        else:
+            sessions.kill(self._workspace_path, selected, delegated_node_id=delegate)
 
     def _initialize_free_coordinates(self, container_id: str) -> None:
         if not isinstance(container_id, str):

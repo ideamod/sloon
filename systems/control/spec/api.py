@@ -1,6 +1,12 @@
 """Public API contract for graph controls.
 
 Terminal interaction contract:
+- The exact command ``:kill`` invokes Sessions termination for the selected
+  node in the current workspace, independent of node type. When execution
+  delegates through a Container, the current delegate's worker is the
+  fallback if the selected node has no worker of its own. With no selection
+  it does nothing. Preserve the graph, node properties, selection, active
+  container, and keyboard focus. Display failures through Control status.
 - In normal mode, pressing ``t`` opens text input prefilled with the selected
   node's current title, or an empty value when it has no property set/title.
 - The title input cursor starts immediately after the prefilled value.
@@ -764,6 +770,15 @@ class ControlAPI(Protocol):
         tmux clients, or keyboard focus outside its own terminal UI.
 
         Do not change selection automatically.
+        """
+        ...
+
+    def kill_selected(self) -> None:
+        """Terminate the selected node's worker through Sessions, if selected.
+
+        Use the current selection ID and workspace path. Obtain any delegated
+        execution target from Node Types. Leave graph and UI state intact and
+        propagate Sessions errors to the caller.
         """
         ...
 

@@ -1951,6 +1951,43 @@ class ControlAppTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("Execution failed: broken execution", status)
 
+    async def test_kill_without_selection_does_nothing(self) -> None:
+        with closing(open_database(":memory:")) as connection:
+            nodes = Nodes(connection)
+            graph_ui = open_graph_ui(connection)
+            control = open_control(nodes, graph_ui, resolve_node_type, workspace_path=WORKSPACE_PATH)
+            app = ControlApp(control)
+            with patch("systems.sessions.kill") as kill:
+                async with app.run_test() as pilot:
+                    await pilot.press("colon", "k", "i", "l", "l", "enter")
+                kill.assert_not_called()
+            self.assertIsNone(graph_ui.get_selected_node())
+
+    async def test_kill_preserves_graph_state_and_displays_errors(self) -> None:
+        with closing(open_database(":memory:")) as connection:
+            nodes = Nodes(connection)
+            graph_ui = open_graph_ui(connection)
+            container = nodes.create_node(type="container")
+            node = nodes.create_node(type="void", title="Selected", container_id=str(container))
+            sibling = nodes.create_node(container_id=str(container))
+            nodes.connect(node, sibling)
+            graph_ui.set_active_container_id(str(container))
+            graph_ui.select_node(node)
+            before = list(connection.iterdump())
+            control = open_control(nodes, graph_ui, resolve_node_type, workspace_path=WORKSPACE_PATH)
+            app = ControlApp(control)
+            with patch("systems.sessions.kill", side_effect=[None, RuntimeError("ownership conflict")]) as kill:
+                async with app.run_test() as pilot:
+                    await pilot.press("colon", "k", "i", "l", "l", "enter")
+                    await pilot.press("colon", "k", "i", "l", "l", "enter")
+                    status = app.query_one("#status", Static)
+                    self.assertIn("ownership conflict", str(status.render()))
+                    self.assertTrue(status.has_class("status-error"))
+                self.assertEqual(kill.call_args_list, [call(WORKSPACE_PATH, node)] * 2)
+            self.assertEqual(list(connection.iterdump()), before)
+            self.assertEqual(graph_ui.get_selected_node(), node)
+            self.assertEqual(graph_ui.get_active_container_id(), str(container))
+
     async def test_container_execution_error_is_reported_without_entering_container(self) -> None:
         with closing(open_database(":memory:")) as connection:
             nodes = Nodes(connection)

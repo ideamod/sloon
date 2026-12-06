@@ -14,7 +14,9 @@ from unittest.mock import Mock
 import pytest
 
 from systems import sessions
-from systems.node_types import NodeContext, NodePresentationError, NodeRender, resolve_node_type
+from systems.node_types import (
+    NodeContext, NodePresentationError, NodeRender, delegated_execution_node, resolve_node_type,
+)
 from systems.node_types.impl import resolver
 from systems.nodes import Nodes
 
@@ -708,6 +710,7 @@ def test_container_executes_only_the_immediate_member_with_the_exact_tag(context
         nodes.create_node(type="probe", container_id=container_id, tags=tags, weight="100")
 
     assert resolve_node_type("container").execute(context) is None
+    assert delegated_execution_node(nodes, context.node_id) == member
     assert nodes.get_many(nodes.list_nodes(), ["note"]) == {
         node_id: {"note": "Executed"} if node_id == member else {}
         for node_id in nodes.list_nodes()
@@ -726,6 +729,23 @@ def test_container_requires_one_immediate_execution_member(context, matches, mes
 
     with pytest.raises(ValueError, match=f"Container {container_id} has {message} immediate member.*'execute'"):
         resolve_node_type("container").execute(context)
+    assert delegated_execution_node(nodes, context.node_id) is None
+
+
+def test_delegated_execution_resolves_nested_containers_and_refuses_cycles(context):
+    nodes = context.nodes
+    root = context.node_id
+    nodes.set(root, "type", "container")
+    nested = nodes.create_node(type="container", container_id=str(root), tags="execute")
+    worker = nodes.create_node(type="ai-runner", container_id=str(nested), tags="execute")
+
+    assert delegated_execution_node(nodes, root) == worker
+    assert delegated_execution_node(nodes, worker) is None
+
+    nodes.delete_node(worker)
+    nodes.set(root, "container_id", str(nested))
+    nodes.set(root, "tags", "execute")
+    assert delegated_execution_node(nodes, root) is None
 
 
 def test_container_propagates_member_execution_errors(context, user_type_packages):

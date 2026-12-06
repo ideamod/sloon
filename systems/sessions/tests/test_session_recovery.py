@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from systems.sessions import execute, register_interface
+from systems.sessions import execute, kill, register_interface
 from systems.sessions.impl.tmux import _Tmux
 from systems.sessions.tests.test_embedded_sessions import fmt, interface, pane_ids, sessions, viewer, worker
 from systems.sessions.tests.test_sessions_contract import SESSION, Tmux, eventually, tmux
@@ -150,7 +150,8 @@ def test_replaced_control_registration_uses_live_pane(tmux, monkeypatch):
     assert fmt(tmux, outer, "#{@sloon_control_pane}") == replacement
 
 
-def test_stale_tmux_pid_rejects_reused_pane_ids(tmux, monkeypatch, tmp_path):
+@pytest.mark.parametrize("operation", [execute, kill])
+def test_stale_tmux_pid_rejects_reused_pane_ids(tmux, monkeypatch, tmp_path, operation):
     prior = tmux.consumer_env("origin")
     tmux.run("kill-server")
     eventually(lambda: not tmux.run("list-sessions", check=False))
@@ -160,7 +161,10 @@ def test_stale_tmux_pid_rejects_reused_pane_ids(tmux, monkeypatch, tmp_path):
     for key in ("TMUX", "TMUX_PANE"):
         monkeypatch.setenv(key, prior[key])
     with pytest.raises(RuntimeError, match="server"):
-        execute(tmp_path, 1, SHELL, tmp_path)
+        if operation is kill:
+            kill(tmp_path, 1)
+        else:
+            execute(tmp_path, 1, SHELL, tmp_path)
     assert tmux.run("list-sessions", "-F", "#{session_name}") == "replacement"
 
 

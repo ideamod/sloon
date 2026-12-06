@@ -4,3 +4,4 @@ dependencies:
   - nodes
   - node_types
   - mind_map/projection
+  - sessions

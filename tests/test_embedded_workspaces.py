@@ -80,3 +80,22 @@ def test_workspace_launcher_and_control_in_real_panes(tmux, tmp_path):
         capture(tmux, panel, "DELEGATED-WORKER")
         assert fmt(tmux, window, "#{pane_id}") == control
         assert len(tmux.windows()) == 3
+
+        delegated_window = worker(tmux, session).split()[0]
+        assert graph_ui.get_selected_node() == container
+        input_keys(terminal, b":")
+        capture(tmux, control, "type <value>")
+        input_keys(terminal, b"kill\r")
+        eventually(lambda: delegated_window not in tmux.windows())
+        assert set(pane_ids(tmux, window)) == {visual, control}
+        assert fmt(tmux, window, "#{pane_id}") == control
+        assert graph_ui.get_selected_node() == container
+        assert graph_ui.get_active_container_id() == ""
+        assert set(tmux.windows()) == {shell.split()[0], ai_worker.split()[0]}
+
+        input_keys(terminal, b"\r")
+        new_session, new_panel = eventually(
+            lambda: (view := viewer(tmux, window)) and view[0] != session and view
+        )
+        capture(tmux, new_panel, "DELEGATED-WORKER")
+        assert worker(tmux, new_session).split()[0] != delegated_window

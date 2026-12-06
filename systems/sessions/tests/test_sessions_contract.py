@@ -27,6 +27,11 @@ CONSUMER = (
     "workspace, node, cwd, *argv = json.loads(sys.argv[1]); "
     "assert execute(Path(workspace), node, argv, Path(cwd)) is None"
 )
+KILL_CONSUMER = (
+    "import json, sys; from pathlib import Path; from systems.sessions import kill; "
+    "workspace, node, options = json.loads(sys.argv[1]); "
+    "assert kill(Path(workspace), node, **options) is None"
+)
 
 
 def eventually(check):
@@ -98,9 +103,14 @@ class Tmux:
         return {**self.env, "TMUX": f"{socket},{pid},{session_id[1:]}", "TMUX_PANE": pane}
 
     def execute(self, workspace, node, command, cwd, *, source="origin", check=True):
-        payload = json.dumps([str(workspace), node, str(cwd), *command])
+        return self.request(CONSUMER, [str(workspace), node, str(cwd), *command], source, check)
+
+    def kill(self, workspace, node, *, source="origin", check=True, **options):
+        return self.request(KILL_CONSUMER, [str(workspace), node, options], source, check)
+
+    def request(self, script, payload, source, check):
         result = subprocess.run(
-            [sys.executable, "-c", CONSUMER, payload], cwd=ROOT,
+            [sys.executable, "-c", script, json.dumps(payload)], cwd=ROOT,
             env=self.consumer_env(source), capture_output=True,
             text=True, timeout=5,
         )
@@ -137,6 +147,86 @@ def tmux():
                 except subprocess.TimeoutExpired:
                     client.kill()
                     client.wait(timeout=5)
+
+
+@pytest.mark.parametrize("command", [("/bin/sleep", "60"), ("/bin/false",)])
+def test_kill_running_or_exited_worker_and_execute_fresh(tmux, tmp_path, command):
+    caller = tmux.attach("origin")
+    tmux.execute(tmp_path, 1, command, tmp_path)
+    window, = tmux.windows()
+    if command[0] == "/bin/false":
+        eventually(lambda: tmux.dead(window))
+    else:
+        assert not tmux.dead(window)
+
+    tmux.kill(tmp_path, 1)
+    tmux.kill(tmp_path, 1)
+    assert tmux.run("list-sessions", "-F", "#{session_name}") == "origin"
+    assert tmux.client_location(caller) == "origin:home"
+    tmux.execute(tmp_path, 1, ("/bin/sleep", "60"), tmp_path)
+    fresh, = tmux.windows()
+    assert fresh != window
+    assert not tmux.dead(fresh)
+
+
+def test_kill_missing_worker_leaves_no_tmux_resources(tmux, tmp_path):
+    before = tmux.run("list-windows", "-a", "-F", "#{session_id} #{window_id}")
+    tmux.kill(tmp_path, 1)
+    assert tmux.run("list-windows", "-a", "-F", "#{session_id} #{window_id}") == before
+
+
+def test_kill_prefers_the_requested_worker_before_trying_the_delegate(tmux, tmp_path):
+    tmux.execute(tmp_path, 1, ("/bin/sleep", "60"), tmp_path)
+    tmux.execute(tmp_path, 2, ("/bin/sleep", "60"), tmp_path)
+    _, delegated = tmux.windows()
+
+    tmux.kill(tmp_path, 1, delegated_node_id=2)
+    assert set(tmux.windows()) == {delegated}
+    tmux.kill(tmp_path, 3, delegated_node_id=2)
+    assert tmux.run("list-sessions", "-F", "#{session_name}") == "origin"
+
+
+def test_concurrent_execute_and_kill_serialize(tmux, tmp_path):
+    barrier = Barrier(2)
+
+    def launch():
+        barrier.wait()
+        tmux.execute(tmp_path, 1, ("/bin/sleep", "60"), tmp_path)
+
+    def terminate():
+        barrier.wait()
+        tmux.kill(tmp_path, 1)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(launch), pool.submit(terminate)]
+        for request in requests:
+            request.result(timeout=10)
+    owners = tmux.run("list-sessions", "-F", "#{session_name}").splitlines()
+    if SESSION in owners:
+        window, = tmux.windows()
+        assert not tmux.dead(window)
+    tmux.kill(tmp_path, 1)
+    assert tmux.run("list-sessions", "-F", "#{session_name}") == "origin"
+
+
+@pytest.mark.parametrize("conflict", ["duplicate", "external-link", "replacement", "extra-pane"])
+def test_kill_refuses_ambiguous_worker_resources(tmux, tmp_path, conflict):
+    tmux.new_session("unrelated")
+    tmux.execute(tmp_path, 1, ("/bin/sleep", "60"), tmp_path)
+    ((window, name),) = tmux.windows().items()
+    if conflict == "duplicate":
+        tmux.run("new-window", "-d", "-t", "unrelated:", "-n", name, "/bin/sleep", "60")
+    elif conflict == "external-link":
+        tmux.run("link-window", "-d", "-s", window, "-t", "unrelated:")
+    elif conflict == "replacement":
+        tmux.run("respawn-pane", "-k", "-t", window, "/bin/sleep", "60")
+    else:
+        tmux.run("split-window", "-d", "-t", window, "/bin/sleep", "60")
+    before = tmux.run("list-panes", "-a", "-F", "#{session_id} #{window_id} #{pane_id} #{pane_pid}")
+    result = tmux.kill(tmp_path, 1, check=False)
+    assert result.returncode
+    assert "ownership" in result.stderr or "Multiple windows claim" in result.stderr
+    assert tmux.run("list-panes", "-a", "-F", "#{session_id} #{window_id} #{pane_id} #{pane_pid}") == before
 
 
 def test_launch_leaves_focus_and_survives_consumer_then_reuses_live_window(tmux, tmp_path):
