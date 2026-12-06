@@ -294,6 +294,30 @@ parent directory to ``systems.sessions.execute()``. Sessions owns launch,
 persistence, and switching. The runner performs no shell invocation or node
 writes and propagates input and Sessions errors.
 
+Sloon Link Tmux
+---------------
+The built-in ``sloon-link-tmux`` opens or reuses a workspace window in
+``sloon-app`` on the caller's tmux server. Read and trim ``param``, expand
+the home directory, and require an absolute ``.sloon`` path that resolves to
+an existing path. Keep the trimmed parameter as the workspace window name.
+Switch the calling client to the existing window when reopening it.
+
+Pass the workspace name and Visualization and Control arguments to
+``systems.sessions.open_workspace()``. Open Visualization on the left and
+Control on the right, both at full height, with initial pane focus in
+Control. Register Control before starting it. Reopen a ready workspace
+without changing its layout or display. Recover a verified interrupted
+layout or a missing or exited workspace pane. Windows opened before
+interface registration keep unmanaged execution. Report a launch or
+client-attribution failure through normal node execution.
+
+The launcher supplies the workspace identity and commands. Sessions owns
+tmux layout, registration, the lazy Session split, nested clients, worker
+selection, and viewer cleanup. Interactive node types continue calling
+``systems.sessions.execute()``
+with the same inputs and error propagation. Their commands and prompt
+preparation follow their existing contracts.
+
 Built-in Agent Input
 --------------------
 Void and Text return the stored ``note``. File and Link return ``param`` and
@@ -311,6 +335,20 @@ The Node Types contract test suite must:
   context, fallback, and error handling.
 - Test the behavior of void, text, copy, container, and external_node.
 - Test Link execution, including the missing and empty parameter cases.
+- Test that Sloon Link Tmux creates two panes, registers the exact Control
+  pane before starting it, selects Control, and reuses an existing window.
+  Verify that reopening recovers an interrupted workspace and deleted or
+  exited Control while preserving worker windows. Concurrent launches
+  must create one workspace window. A detached origin must not move a
+  nested client.
+- Exercise the workspace launcher and Control together on a private tmux
+  server. Execute both ``cmd-session`` and ``ai-runner`` using test programs
+  as their commands. Verify that both use the same presentation path and
+  that an explicitly executed Container delegates to its member's worker
+  identity. Verify focus stays in Control when opening and switching
+  sessions. Change selection, navigate, and enter and leave containers
+  without changing the displayed worker.
+  Keep the existing argv, prompt, and error regression tests.
 - Test agent input from every built-in and from a discovered user package.
 - Not require other dedicated behavioral tests for file, agent, or
   future custom types.

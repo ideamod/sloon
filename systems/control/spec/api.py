@@ -115,6 +115,9 @@ Terminal interaction contract:
 - In normal mode, ``g`` enters the selected container and ``q`` leaves the
   active container. Within an input these keys enter text. At root, ``q``
   has no effect.
+- Selecting a node, navigating the graph, and entering or leaving a
+  container leave any displayed interactive session in place. Explicit
+  execution remains the action that can request a session.
 - A ``:type`` command that would change a container to another type reports
   the rejection in the Control status panel.
 - Copy and paste report the result in the Control status panel. Missing
@@ -754,6 +757,11 @@ class ControlAPI(Protocol):
         If ``type`` is missing, resolve as type "void" without persisting it.
 
         Propagate exceptions raised during execution.
+
+        Control delegates execution without inspecting the node type for
+        interactive behavior. A node may request presentation through
+        Sessions as part of its execution. Control does not manage panes,
+        tmux clients, or keyboard focus outside its own terminal UI.
 
         Do not change selection automatically.
         """

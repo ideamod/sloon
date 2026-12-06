@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -6,9 +7,11 @@ import pty
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 from threading import Barrier
 import time
 
@@ -42,6 +45,16 @@ class Tmux:
                     if key not in {"TMUX", "TMUX_PANE"}}
         self.env["TERM"] = "xterm"
         self.clients = []
+        self.shell = Path(socket).with_suffix(".test-shell")
+        # A grouped session briefly spawns a default login shell on 3.7b.
+        # Keep audit shells identifiable and finite on the private server.
+        self.shell.write_text(
+            "#!/bin/sh\n"
+            'printf "%s %s\\n" "$$" "$TMUX" >> "$0.starts"\n'
+            '[ "$#" -gt 0 ] || exit 0\n'
+            'exec /bin/sh "$@"\n'
+        )
+        self.shell.chmod(0o700)
 
     def run(self, *args, check=True):
         return subprocess.run(
@@ -50,11 +63,13 @@ class Tmux:
         ).stdout.strip()
 
     def new_session(self, name):
-        self.run("new-session", "-d", "-s", name, "-n", "home", "/bin/sh")
+        self.run("new-session", "-d", "-s", name, "-n", "home", "/bin/sh", ";",
+                 "set-option", "-g", "default-shell", str(self.shell))
 
     def attach(self, session):
         master, slave = pty.openpty()
         tty = os.ttyname(slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
         try:
             client = subprocess.Popen(
                 [*self.prefix, "attach-session", "-t", f"={session}"],
@@ -77,7 +92,7 @@ class Tmux:
 
     def consumer_env(self, source):
         pane, socket, pid, session_id = self.run(
-            "display-message", "-p", "-t", f"={source}:",
+            "display-message", "-p", "-t", source if source.startswith("%") else f"={source}:",
             "#{pane_id} #{socket_path} #{pid} #{session_id}",
         ).split()
         return {**self.env, "TMUX": f"{socket},{pid},{session_id[1:]}", "TMUX_PANE": pane}
@@ -116,8 +131,12 @@ def tmux():
         finally:
             server.run("kill-server", check=False)
             for client, master in server.clients:
-                client.wait(timeout=5)
                 os.close(master)
+                try:
+                    client.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    client.kill()
+                    client.wait(timeout=5)
 
 
 def test_launch_leaves_focus_and_survives_consumer_then_reuses_live_window(tmux, tmp_path):

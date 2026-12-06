@@ -1,15 +1,37 @@
-"""Launch and reopen command windows on the caller's tmux server."""
+"""Launch workers and display them on the caller's tmux server."""
 
 from collections.abc import Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+import fcntl
 import hashlib
 import os
 from pathlib import Path
 import re
+import shlex
+import stat
 import subprocess
+import time
+import uuid
 
 
 _SESSION = "sloon-sessions"
+_CONTROL = "@sloon_control_pane"
+_VIEW = "@sloon_view"
+_VIEW_WINDOW = "@sloon_view_window"
+_VIEW_GROUP = "@sloon_view_group"
+_RESERVATION = "SLOON_VIEW_RESERVATION"
+_PENDING = "@sloon_worker_pending"
+_ATTEMPT = "@sloon_worker_attempt"
+_IDENTITY = "@sloon_worker_identity"
+_BOOTSTRAP = ("/bin/sh", "-c", "exit 125")
+_COMMAND_TIMEOUT = 5
+_LOCK_TIMEOUT = 10
+_ATTACH_TIMEOUT = 3
+_STALE = "sloon-stale-tmux-server"
 _ESCAPES = str.maketrans({"\\": "\\\\", '"': '\\"', "$": "\\$", "\n": "\\n", "~": "\\~"})
+_READ_COMMANDS = {"display-message", "list-clients", "list-panes", "list-sessions",
+                  "list-windows", "show-options", "wait-for"}
 
 
 def _quote(value: str) -> str:
@@ -17,82 +39,446 @@ def _quote(value: str) -> str:
     return '"' + value.translate(_ESCAPES) + '"'
 
 
-def execute(
-    workspace_path: Path,
-    node_id: int,
-    command: Sequence[str],
-    cwd: Path,
-) -> None:
-    tmux = os.environ.get("TMUX", "")
-    pane = os.environ.get("TMUX_PANE", "")
-    socket, *server = tmux.rsplit(",", 2)
-    if not socket or len(server) != 2 or not re.fullmatch(r"%[0-9]+", pane):
-        raise RuntimeError("Sessions requires a calling tmux pane")
+def _script(args: Sequence[str]) -> str:
+    return " ".join(";" if arg == ";" and args[0] != "respawn-pane" else _quote(arg)
+                    for arg in args)
 
-    def run(*args: str) -> str:
-        result = subprocess.run(
-            ["tmux", "-N", "-S", socket, *args],
-            capture_output=True, text=True, errors="surrogateescape",
-        )
+
+def _matches(left: str, right: str) -> str:
+    return f"#{{==:{left},{right}}}"
+
+
+class _Tmux:
+    def __init__(self) -> None:
+        parts = os.environ.get("TMUX", "").rsplit(",", 2)
+        self.pane = os.environ.get("TMUX_PANE", "")
+        if (len(parts) != 3 or not parts[0] or not re.fullmatch(r"[1-9][0-9]*", parts[1])
+                or not re.fullmatch(r"%[0-9]+", self.pane)):
+            raise RuntimeError("Sessions requires a calling tmux pane and server")
+        self.socket = Path(parts[0]).resolve()
+        self.pid = parts[1]
+        self.command = ("tmux", "-N", "-S", str(self.socket))
+        self.server_matches = _matches("#{pid}", self.pid)
+
+    def run(self, *args: str, optional: bool = False) -> str:
+        # Apply the server check in the same queue as each mutation. A socket
+        # can be replaced while Sloon holds its own advisory lock.
+        if args[0] not in _READ_COMMANDS or ";" in args:
+            args = ("if-shell", "-F", self.server_matches, _script(args),
+                    f"display-message -p {_STALE}")
+        try:
+            result = subprocess.run(
+                [*self.command, *args], capture_output=True, text=True,
+                errors="surrogateescape", timeout=_COMMAND_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f"tmux request timed out after {_COMMAND_TIMEOUT:g}s") from error
+        output = result.stdout.strip()
+        if output == _STALE:
+            raise RuntimeError("The calling tmux server has changed")
         if result.returncode:
+            if optional:
+                return ""
             raise RuntimeError(result.stderr.strip() or f"tmux {args[0]} failed")
-        return result.stdout
+        return output
 
+    def format(self, target: str, expression: str) -> str:
+        return self.run("display-message", "-p", "-t", target, expression, optional=True)
+
+    def pane_window(self, pane: str) -> str:
+        value = self.format(pane, "#{pane_id} #{window_id}").split()
+        if len(value) == 2 and value[0] == pane:
+            return value[1]
+        return ""
+
+    @contextmanager
+    def serialized(self):
+        # Keep the inode in place so waiters share the same lock. The file
+        # contains no state and the kernel releases the lock on process exit.
+        path = self.socket.with_name(self.socket.name + ".sloon.lock")
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        except OSError as error:
+            raise RuntimeError("Cannot open the Sloon tmux socket lock") from error
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077):
+                raise RuntimeError("Unsafe Sloon tmux socket lock")
+            deadline = time.monotonic() + _LOCK_TIMEOUT
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("Timed out waiting for the Sloon tmux socket lock")
+                    time.sleep(0.025)
+            if self.format(self.pane, "#{pid}") != self.pid:
+                raise RuntimeError("The calling tmux server has changed or is unavailable")
+            yield
+        finally:
+            os.close(fd)
+
+    def option(self, window: str, name: str) -> str:
+        return self.run("show-options", "-wqv", "-t", window, name, optional=True)
+
+    def set_window(self, window: str, name: str, value: str) -> None:
+        self.run("set-option", "-w", "-t", window, name, value)
+
+    def clients(self) -> list[tuple[str, str, str, str, str]]:
+        rows = self.run("list-clients", "-F",
+                        "#{client_name}\t#{client_tty}\t#{client_pid}\t#{session_id}\t#{window_id}")
+        return [tuple(row.split("\t")) for row in rows.splitlines()]
+
+    def calling_client(self, window: str, *, outer_only: bool = False) -> str:
+        pane_ttys = set()
+        if outer_only:
+            pane_ttys = set(self.run("list-panes", "-a", "-F", "#{pane_tty}").splitlines())
+        clients = [name for name, tty, _, _, location in self.clients()
+                   if location == window and tty not in pane_ttys]
+        if len(clients) != 1:
+            raise RuntimeError(f"Cannot identify the calling tmux client ({len(clients)} candidates)")
+        return clients[0]
+
+
+def _register(tmux: _Tmux, control: str) -> None:
+    window = tmux.pane_window(control) if re.fullmatch(r"%[0-9]+", control) else ""
+    if not tmux.pane_window(tmux.pane) or not window:
+        raise RuntimeError("Cannot register a missing tmux pane")
+    prior = tmux.option(window, _CONTROL)
+    if prior == control:
+        return
+    if prior and tmux.pane_window(prior) == window:
+        raise RuntimeError("This tmux window already has a registered Control pane")
+    tmux.set_window(window, _CONTROL, control)
+
+
+def register_interface(control_pane: str) -> None:
+    tmux = _Tmux()
+    with tmux.serialized():
+        _register(tmux, control_pane)
+
+
+@dataclass(frozen=True)
+class _Session:
+    id: str
+    name: str
+    group: str
+    outer: str
+    marked: bool
+
+
+def _sessions(tmux: _Tmux) -> list[_Session]:
+    fields = ("session_id", "session_name", "session_group", _VIEW_WINDOW, _VIEW_GROUP, _RESERVATION)
+    # Prefix each quoted field so an empty tmux value still has a token.
+    rows = tmux.run("list-sessions", "-F", " ".join(f"x#{{q:{field}}}" for field in fields))
+    found = []
+    for row in rows.splitlines():
+        values = [value[1:] for value in shlex.split(row)]
+        if len(values) != len(fields):
+            continue
+        sid, name, group, outer, saved_group, reservation = values
+        reserved = re.fullmatch(rf"{tmux.pid}:(@[0-9]+)", reservation)
+        if reserved:
+            outer = reserved[1]
+        marked = bool(group and re.fullmatch(r"@[0-9]+", outer)
+                      and (reserved or saved_group == group))
+        found.append(_Session(sid, name, group, outer, marked))
+    owner = next((entry for entry in found if entry.name == _SESSION), None)
+    if owner and owner.group:
+        # A previous release could be interrupted before its group option
+        # was written. Verify both the generated name and live membership.
+        found = [
+            _Session(entry.id, entry.name, entry.group, entry.outer, True)
+            if (not entry.marked and entry.group == owner.group
+                and re.fullmatch(r"@[0-9]+", entry.outer)
+                and entry.name == f"sloon-view-{entry.outer[1:]}")
+            else entry
+            for entry in found
+        ]
+    return found
+
+
+def _windows(tmux: _Tmux, session: str) -> list[tuple[str, str]]:
+    rows = tmux.run("list-windows", "-t", session, "-F", "#{window_id} #{window_name}", optional=True)
+    return [tuple(row.split(" ", 1)) for row in rows.splitlines()]
+
+
+def _restore_owner(tmux: _Tmux, name: str) -> None:
+    entries = _sessions(tmux)
+    owner = next((entry for entry in entries if entry.name == _SESSION), None)
+    others = [entry for entry in entries if entry.marked and (not owner or entry.group != owner.group)]
+    # An unverifiable candidate may still link this exact worker. Fail only
+    # that request, rather than allowing a duplicate or blocking the server.
+    uncertain = [entry for entry in entries if not entry.marked and re.fullmatch(r"@[0-9]+", entry.outer)
+                 and (not owner or entry.group != owner.group)]
+    if any(name == candidate for entry in uncertain for _, candidate in _windows(tmux, entry.id)):
+        raise RuntimeError("Cannot verify ownership of the requested Sloon worker")
+    if owner:
+        _reap_orphans(tmux, owner, entries)
+    if not others:
+        return
+    groups = {entry.group for entry in others}
+    if owner or len(groups) != 1:
+        if any(name == candidate for entry in others for _, candidate in _windows(tmux, entry.id)):
+            raise RuntimeError("Cannot verify ownership of the requested Sloon worker")
+        return
+    keeper = others[0]
+    # -t names the actual group, which is stable across a viewer rename.
+    # Verify a member still exists before naming it: otherwise tmux can
+    # create a fresh empty group with that name.
+    create = _script(("new-session", "-d", "-E", "-t", keeper.group, "-s", _SESSION, ";",
+                      "set-option", "-t", f"={_SESSION}:", "destroy-unattached", "off"))
+    result = tmux.run("if-shell", "-F", "-t", f"{keeper.id}:",
+                      _matches("#{session_id}", keeper.id), create, "display-message -p missing-owner")
+    if result == "missing-owner":
+        raise RuntimeError("The surviving Sloon group disappeared during owner recovery")
+
+
+def _worker(tmux: _Tmux, name: str) -> str:
+    marker = _matches(f"#{{{_IDENTITY}}}", name)
+    window_name = _matches("#{window_name}", name)
+    pattern = f"#{{q:session_name}} #{{window_id}} #{{||:{marker},{window_name}}}"
+    rows = (shlex.split(row) for row in tmux.run("list-windows", "-a", "-F", pattern).splitlines())
+    matches = {}
+    for session, window, is_worker in rows:
+        if is_worker == "1":
+            matches[window] = matches.get(window, False) or session == _SESSION
+    if len(matches) > 1:
+        raise RuntimeError("Multiple windows claim the requested Sloon worker")
+    if not matches:
+        return ""
+    window, owned = next(iter(matches.items()))
+    if not owned:
+        raise RuntimeError("The requested Sloon worker is linked outside its owner session")
+    return window
+
+
+def _pane_command(tmux: _Tmux, pane: str) -> tuple[str, ...]:
+    return tuple(shlex.split(tmux.format(pane, "#{pane_start_command}")))
+
+
+def _await_bootstrap(tmux: _Tmux, pane: str) -> None:
+    deadline = time.monotonic() + 1
+    while tmux.format(pane, "#{pane_dead}") != "1":
+        if time.monotonic() >= deadline:
+            raise RuntimeError("The Sloon bootstrap pane did not exit")
+        time.sleep(0.02)
+
+
+def _prepare_worker(tmux: _Tmux, name: str) -> str:
+    target = f"={_SESSION}:={name}"
+    if tmux.format(f"={_SESSION}:", "#{session_name}") == _SESSION:
+        create = ("new-window", "-d", "-t", f"={_SESSION}:", "-n", name)
+    else:
+        create = ("new-session", "-d", "-E", "-s", _SESSION, "-n", name)
+    return tmux.run(
+        *create, "-P", "-F", "#{window_id}", *_BOOTSTRAP, ";",
+        "set-option", "-t", f"={_SESSION}:", "destroy-unattached", "off", ";",
+        "set-option", "-w", "-t", target, "remain-on-exit", "on", ";",
+        "set-option", "-w", "-t", target, "allow-rename", "off", ";",
+        "set-option", "-w", "-t", target, _IDENTITY, name, ";",
+        "set-option", "-wF", "-t", target, _PENDING, "#{pane_id}:#{pane_pid}",
+    )
+
+
+def _ensure_worker(tmux: _Tmux, name: str, command: Sequence[str], cwd: Path) -> tuple[str, bool]:
+    window = _worker(tmux, name)
+    pending = tmux.option(window, _PENDING) if window else ""
+    if window and not pending:
+        if _pane_command(tmux, window) == ("",):
+            raise RuntimeError("The legacy Sloon worker window contains only an unverified bootstrap pane")
+        return window, False
+    if pending:
+        pane, _, bootstrap_pid = pending.partition(":")
+        if tmux.pane_window(pane) != window:
+            raise RuntimeError("The Sloon worker bootstrap pane has been replaced")
+        start = _pane_command(tmux, pane)
+        attempt = tmux.option(window, _ATTEMPT)
+        if attempt and start[:2] == ("/bin/sh", "-c") and start[3:4] == (attempt,):
+            if tmux.format(pane, "#{pane_pid}") != bootstrap_pid:
+                tmux.run("set-option", "-wu", "-t", window, _PENDING)
+                return window, False
+        elif start != _BOOTSTRAP:
+            raise RuntimeError("Cannot verify ownership of the Sloon worker bootstrap process")
+
+    directory = cwd.absolute()
+    if not directory.is_dir() or not os.access(directory, os.X_OK):
+        raise NotADirectoryError(f"Cannot enter working directory: {directory}")
+    if not command or not command[0] or any("\0" in arg for arg in command):
+        raise ValueError("The command must contain a nonempty executable and no NUL characters")
+
+    if not window:
+        window = _prepare_worker(tmux, name)
+        pane, _, _ = tmux.option(window, _PENDING).partition(":")
+        if tmux.pane_window(pane) != window:
+            raise RuntimeError("Could not verify the Sloon worker bootstrap pane")
+    _await_bootstrap(tmux, pane)
+    attempt = uuid.uuid4().hex
+    tmux.set_window(window, _ATTEMPT, attempt)
+    script = (
+        'cd "$1" || exit; shift; '
+        'case "$1" in -*) program=$(command -v -- "$1") || exit 127; shift; '
+        'case "$program" in -*) program=./$program;; esac; '
+        'set -- "$program" "$@";; esac; exec "$@"'
+    )
+    # A literal semicolon in argv must survive tmux command parsing.
+    argv = ["/bin/sh", "-c", script, attempt, str(directory), *command]
+    tmux.run("respawn-pane", "-t", pane, *argv)
+    tmux.run("set-option", "-wu", "-t", window, _PENDING)
+    return window, True
+
+
+def _attached_pane(tmux: _Tmux, session: str, window: str) -> str:
+    clients = {(tty, pid) for _, tty, pid, sid, _ in tmux.clients() if sid == session}
+    panes = tmux.run("list-panes", "-t", window, "-F", "#{pane_id} #{pane_tty} #{pane_pid}", optional=True)
+    for row in panes.splitlines():
+        pane, tty, pid = row.split(" ")
+        if (tty, pid) in clients:
+            return pane
+    return ""
+
+
+def _discard_viewer(tmux: _Tmux, view: _Session, owner: _Session) -> None:
+    if view.id == owner.id or not view.group or view.group != owner.group:
+        return
+    owner_exists = f"#{{S:#{{?{_matches('#{session_id}', owner.id)},1,}}}}"
+    # Check that the exact viewer is still detached and a worker-owning
+    # session still exists in the same server queue as the deletion.
+    condition = f"#{{&&:{_matches('#{session_id}', view.id)},#{{&&:{owner_exists},{_matches('#{session_attached}', '0')}}}}}"
+    tmux.run("if-shell", "-F", "-t", f"{view.id}:", condition,
+             f"kill-session -t {view.id}", optional=True)
+
+
+def _reap_orphans(tmux: _Tmux, owner: _Session, entries: Sequence[_Session]) -> None:
+    candidates = [entry for entry in entries if entry.marked and entry.group == owner.group]
+    if not candidates:
+        return
+    windows = set(tmux.run("list-windows", "-a", "-F", "#{window_id}").splitlines())
+    for view in candidates:
+        if view.outer not in windows:
+            try:
+                _discard_viewer(tmux, view, owner)
+            except RuntimeError:
+                # Cleanup of an abandoned interface does not gate another
+                # request. Its reservation stays available for the next pass.
+                continue
+
+
+def _viewer_command(tmux: _Tmux, session: str) -> tuple[str, ...]:
+    return ("/usr/bin/env", "-u", "TMUX", "-u", "TMUX_PANE", *tmux.command,
+            "attach-session", "-E", "-t", session)
+
+
+def _remove_dead_viewer(tmux: _Tmux, window: str, pane: str, session: str) -> None:
+    if tmux.pane_window(pane) != window or _pane_command(tmux, pane) != _viewer_command(tmux, session):
+        return
+    pid = tmux.format(pane, "#{pane_pid}")
+    if not pid.isdecimal():
+        return
+    dead = _matches("#{pane_dead}", "1")
+    verified = f"#{{&&:{_matches('#{window_id}', window)},#{{&&:{dead},{_matches('#{pane_pid}', pid)}}}}}"
+    tmux.run("if-shell", "-F", "-t", pane, verified, f"kill-pane -t {pane}", optional=True)
+
+
+def _publish(tmux: _Tmux, window: str, session: str, pane: str) -> None:
+    tmux.run("set-option", "-p", "-t", pane, "remain-on-exit", "off")
+    tmux.set_window(window, _VIEW, f"{session} {pane}")
+
+
+def _configure_viewer(tmux: _Tmux, sid: str, outer: str) -> None:
+    target = f"{sid}:"
+    tmux.run(
+        "set-option", "-t", target, _VIEW_WINDOW, outer, ";",
+        "set-option", "-F", "-t", target, _VIEW_GROUP, "#{session_group}", ";",
+        "set-option", "-t", target, "status", "off", ";",
+        "set-option", "-t", target, "prefix", "None", ";",
+        "set-option", "-t", target, "prefix2", "None", ";",
+        "set-option", "-t", target, "key-table", "sloon-viewer", ";",
+        "set-option", "-t", target, "mouse", "off", ";",
+        "set-option", "-t", target, "detach-on-destroy", "on", ";",
+        "set-hook", "-t", target, "client-attached",
+        f"set-option -t {sid}: destroy-unattached keep-last",
+    )
+
+
+def _present(tmux: _Tmux, window: str, worker: str) -> None:
+    version = re.match(r"(\d+)\.(\d+)", tmux.format(window, "#{version}"))
+    if not version or tuple(map(int, version.groups())) < (3, 4):
+        raise RuntimeError("Embedded Sloon sessions require tmux 3.4 or newer")
+    if tmux.pane_window(tmux.pane) != window or tmux.option(window, _CONTROL) != tmux.pane:
+        raise RuntimeError("The registered Control pane disappeared")
+
+    entries = _sessions(tmux)
+    owner = next((entry for entry in entries if entry.name == _SESSION), None)
+    if not owner:
+        raise RuntimeError("The Sloon worker owner disappeared")
+    candidates = [entry for entry in entries if entry.marked and entry.outer == window
+                  and entry.group == owner.group and entry.id != owner.id]
+    for view in candidates:
+        pane = _attached_pane(tmux, view.id, window)
+        if pane:
+            tmux.run("select-window", "-t", f"{view.id}:{worker}")
+            if tmux.option(window, _VIEW) != f"{view.id} {pane}":
+                _publish(tmux, window, view.id, pane)
+            return
+        _discard_viewer(tmux, view, owner)
+    prior = tmux.option(window, _VIEW).split()
+    if len(prior) == 2 and re.fullmatch(r"\$[0-9]+", prior[0]) and re.fullmatch(r"%[0-9]+", prior[1]):
+        _remove_dead_viewer(tmux, window, prior[1], prior[0])
+
+    name = f"sloon-view-{window[1:]}"
+    session = tmux.run(
+        "new-session", "-d", "-E", "-t", _SESSION, "-s", name,
+        "-e", f"{_RESERVATION}={tmux.pid}:{window}", "-P", "-F", "#{session_id}", ";",
+        "set-option", "-t", f"={name}:", "destroy-unattached", "off",
+    )
+    view = next((entry for entry in _sessions(tmux) if entry.id == session and entry.marked), None)
+    if not view:
+        raise RuntimeError("Could not establish the Sloon viewer group")
+    # The first join creates the group, so refresh the owner's membership.
+    current_owner = next((entry for entry in _sessions(tmux) if entry.id == owner.id), None)
+    if not current_owner or current_owner.group != view.group:
+        raise RuntimeError("Could not verify the Sloon viewer's worker group")
+    pane = ""
+    try:
+        _configure_viewer(tmux, session, window)
+        tmux.run("select-window", "-t", f"{session}:{worker}")
+        pane = tmux.run(
+            "split-window", "-dv", "-l", "64%", "-t", tmux.pane, "-P", "-F", "#{pane_id}",
+            *_viewer_command(tmux, session),
+        )
+        tmux.run("set-option", "-p", "-t", pane, "remain-on-exit", "off", optional=True)
+        deadline = time.monotonic() + _ATTACH_TIMEOUT
+        while _attached_pane(tmux, session, window) != pane:
+            if time.monotonic() >= deadline or tmux.pane_window(pane) != window:
+                raise RuntimeError("The nested tmux client could not attach")
+            time.sleep(0.025)
+        _publish(tmux, window, session, pane)
+    except RuntimeError:
+        _discard_viewer(tmux, view, current_owner)
+        if pane:
+            _remove_dead_viewer(tmux, window, pane, session)
+        raise
+
+
+def execute(workspace_path: Path, node_id: int, command: Sequence[str], cwd: Path) -> None:
+    tmux = _Tmux()
     workspace = workspace_path.resolve()
     label = re.sub(r"[^\w-]", "-", workspace.name)[:40].strip("-") or "workspace"
     digest = hashlib.sha256(os.fsencode(workspace)).hexdigest()
     name = f"{label}-{node_id}-{digest}"
-    target = f"={_SESSION}:={name}"
 
-    origin = run("display-message", "-p", "-t", pane, "#{window_id}").strip()
-    clients = []
-    for line in run("list-clients", "-F", "#{client_name}\t#{window_id}").splitlines():
-        client, _, window = line.rpartition("\t")
-        if window == origin:
-            clients.append(client)
-    if len(clients) == 1:
-        switch = f"switch-client -E -c {_quote(clients[0])} -t {target}"
-    else:
-        switch = "display-message -p client-error"
-
-    session_exists = "#{S:#{?#{==:#{session_name}," + _SESSION + "},1,}}"
-    window_exists = (
-        "#{S:#{?#{==:#{session_name}," + _SESSION + "},"
-        "#{W:#{?#{==:#{window_name}," + name + "},1,}},}}"
-    )
-    directory = cwd.absolute()
-    if not directory.is_dir() or not os.access(directory, os.X_OK):
-        create = "display-message -p cwd-error"
-    elif not command or not command[0] or any("\0" in arg for arg in command):
-        create = "display-message -p command-error"
-    else:
-        # Start with an empty pane so even an immediately exiting command
-        # sees remain-on-exit enabled from its first instruction.
-        initial = f"new-session -d -E -s {_SESSION} -n {name} \"\""
-        next_window = f"new-window -d -t ={_SESSION}: -n {name} \"\""
-        create = (
-            f"if-shell -F {_quote(session_exists)} {_quote(next_window)} {_quote(initial)}"
-            f" ; set-option -t ={_SESSION}: destroy-unattached off"
-            f" ; set-option -w -t {target} remain-on-exit on"
-            f" ; set-option -w -t {target} allow-rename off"
-        )
-        # Check cwd in the child too: tmux can fall back to a different
-        # directory when its requested cwd disappears before launch.
-        script = (
-            'cd "$1" || exit; shift; '
-            'case "$1" in -*) program=$(command -v -- "$1") || exit 127; shift; '
-            'case "$program" in -*) program=./$program;; esac; '
-            'set -- "$program" "$@";; esac; exec "$@"'
-        )
-        argv = ["/bin/sh", "-c", script, "sh", str(directory), *command]
-        create += f" ; respawn-pane -k -t {target} " + " ".join(map(_quote, argv))
-
-    # Both the lookup and its chosen branch run on the server's command
-    # queue. A format-only conditional does not yield to another request.
-    result = run("if-shell", "-F", window_exists, switch, create).strip()
-    if result == "client-error":
-        raise RuntimeError(f"Cannot identify the calling tmux client ({len(clients)} candidates)")
-    if result == "cwd-error":
-        raise NotADirectoryError(f"Cannot enter working directory: {directory}")
-    if result == "command-error":
-        raise ValueError("The command must contain a nonempty executable and no NUL characters")
+    with tmux.serialized():
+        origin = tmux.pane_window(tmux.pane)
+        if not origin:
+            raise RuntimeError("Cannot find the calling tmux pane")
+        managed = tmux.option(origin, _CONTROL) == tmux.pane
+        _restore_owner(tmux, name)
+        worker, created = _ensure_worker(tmux, name, command, cwd)
+        if managed:
+            _present(tmux, origin, worker)
+        elif not created:
+            client = tmux.calling_client(origin)
+            tmux.run("switch-client", "-E", "-c", client, "-t", f"={_SESSION}:{worker}")

@@ -80,6 +80,35 @@ stored `tags` value is exactly `execute`. Control reports an error if zero or
 multiple members match, or if the member's execution fails. Press `g` to enter
 the container.
 
+### Interactive sessions in tmux
+
+Open a workspace through a `sloon-link-tmux` node to use the embedded
+Session pane. Executing a `cmd-session` or `ai-runner` node opens the pane
+below Control. Execute another interactive node to show its terminal.
+Keyboard focus stays in Control. The worker windows stay in `sloon-sessions`
+when you close the Session pane or the workspace.
+
+- To focus Session from Control, use your outer tmux prefix followed by
+  Down Arrow. The default prefix is Ctrl+B.
+- From Session, move Up to Control. Open the tmux command prompt with
+  prefix then `:` and enter `kill-pane -t '{down-of}'` to close Session
+  with Control still focused. From another pane, use prefix then `q` to
+  identify the Session pane index and run `kill-pane -t .INDEX` from the
+  same workspace window. Targeting the active Session with the stock
+  prefix then `x` also closes it and uses tmux's normal focus fallback.
+- To send the outer prefix to the running application, use the outer
+  `send-prefix` binding or enter `send-prefix` at the tmux command prompt.
+  The nested client has its prefixes disabled and uses an empty key table.
+
+The embedded view requires the `destroy-unattached keep-last` support
+introduced in [tmux 3.4](https://github.com/tmux/tmux/blob/3.4/CHANGES).
+It was verified on tmux 3.7b. Compatibility with older versions has not
+been verified. No global bindings or settings are added. Custom outer
+bindings still apply, and clients sharing a worker share its input and
+terminal sizing under tmux's configured policy. Workspace windows opened
+before this feature must be closed and reopened through `sloon-link-tmux`
+to gain a registered Session pane.
+
 ## CLI and agent integration
 
 To see available command-line options:

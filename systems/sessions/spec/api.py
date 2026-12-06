@@ -1,44 +1,179 @@
 """Public contract for independent interactive command sessions.
 
+Worker identity and lifetime
+----------------------------
 Sessions uses the caller's existing tmux server. It creates the shared
-``sloon-sessions`` session on demand and uses one window per workspace and node.
-The window name contains a readable workspace name, the node ID, and a
-deterministic hash of the normalized absolute workspace path. A command and
-its working directory play no part in window identity.
+``sloon-sessions`` session on demand and uses one worker window per workspace
+and node. The window name contains a readable workspace name, the node ID,
+and a deterministic hash of the normalized absolute workspace path. Command
+and working directory play no part in window identity.
 
-When a window is absent, create it and launch the supplied argv in the
-specified working directory. Preserve argument boundaries and literal values.
-Return after launch without waiting for completion or changing the caller's
-active session or window. Concurrent requests for the same identity create
-only one window.
+When the worker window is absent, launch the supplied argv in the specified
+working directory. Preserve argument boundaries and literal values. Validate
+launch inputs when creating a worker. Concurrent requests for the same
+identity create one worker. Return without waiting for the worker to exit.
+When the window exists, reuse it even if the pane is dead. Leave its command,
+input, and execution environment untouched. Fresh argv and cwd do not
+reconfigure an existing worker.
 
-When a window is present, switch the calling tmux client to it, including
-when the pane is dead. Leave its command, input, and execution environment
-untouched. It remains available after command exit with any status and after
-the consumer exits. A later consumer finds it directly in tmux.
+A worker stays in its original window, with the pane and its exit status
+retained after command exit with any status. Sessions does not move worker
+panes. The owner session persists without attached clients. Workers remain
+available after the consumer, a Session pane, or a managed interface closes.
+A command failure after tmux starts the pane belongs to the worker pane.
+Distinguish a worker that was launched from a window reserved during an
+incomplete launch. Retry launch only when tmux confirms the pane never
+started a command. Preserve an existing live or exited worker, including
+workers created before launch metadata was introduced.
 
-Users manage windows and the shared session through tmux. If either has
-been removed, recreate it as needed. Sessions does not modify unrelated
-sessions or windows and keeps no state outside tmux.
+Managed interfaces
+------------------
+The tmux workspace launcher registers its Control pane after creating the
+two-pane interface. An execution is managed only when the caller's actual
+pane is the registered Control pane in its original outer window on the
+same server. A session or window name, pane placement, or the presence of
+``TMUX`` alone is insufficient. A nested client and the programs it
+displays are outside that registered Control pane.
 
-Report creation and switching errors to the caller. Operation outside tmux
-is unsupported. Switching requires one identifiable client viewing the
-calling pane's window. When multiple clients share that view, tmux cannot
-attribute a pane process to a particular client. Report the absence of a
-unique client as a switching error. Clients attached to the shared session
-see that session's active window according to normal tmux behavior. A
-command's failure after tmux starts the pane belongs to the pane, including
-the exit status.
+On the first successful interactive execution in a managed interface,
+split Control vertically to create the Session pane below it.
+Visualization continues to occupy the full height on the left.
+The first request displays its worker whether created or already present.
+Later requests reuse the live Session pane and its viewer to display the
+requested window. A fresh request recreates a missing pane or viewer.
 
-Sessions uses tmux, its host's POSIX shell, and the Python standard library.
-Process status,
-completion notifications, termination, cleanup, enumeration, logs,
-scheduling, graph or AI behavior, and recovery after server termination or
-machine restart are outside this contract.
+Each outer window with a Session pane has one nested tmux client attached
+to its own temporary session grouped with ``sloon-sessions``. The group
+shares worker windows, while each viewer has an independent current
+window. Select the worker window within that temporary session. Creating
+or switching the Session pane preserves the outer client's session,
+window, and active pane. Keyboard focus stays in Control when the user
+executes a node there. Selection in the owner and other viewers stays
+independent. Clients sharing one outer window share its display and
+follow native tmux pane focus rules. Separate outer windows can view and
+interact with the same worker using native tmux input and sizing behavior.
+Attaching a viewer must not import its environment into the worker owner.
+The Session pane provides a live terminal for arbitrary interactive
+applications.
+
+Keyboard and pane closure
+-------------------------
+Provide a documented outer navigation and Session close path that works
+while an application is reading input. Closing the active Session pane
+through this path returns focus to Control if it exists. Closing an
+inactive Session pane preserves the active pane. Raw tmux pane closure
+follows native focus behavior.
+
+Use outer tmux's native navigation to focus the Session pane manually.
+Use native pane targeting and ``send-prefix``.
+Disable prefix handling in the nested viewer and use a separate empty
+key table so outer bindings apply once. Preserve existing global bindings.
+Embedded presentation requires tmux's ``destroy-unattached keep-last``
+option, introduced in tmux 3.4. Compatibility was verified on tmux 3.7b.
+Older versions remain unverified. If viewer setup is unsupported, report
+the presentation failure without switching the outer client away from
+its workspace.
+
+Viewer lifetime and errors
+--------------------------
+Closing the Session pane removes its nested client and restores the
+two-pane layout. Closing the interface removes its nested client with it.
+Detaching an outer client leaves its workspace window and viewer intact
+while the window exists. A newly created interface starts with two panes,
+including when a previous interface for the workspace was closed.
+
+Destroy the temporary viewer session when its last client disappears.
+Use tmux's grouped-session lifetime behavior and keep the owner and
+workers intact. Arm automatic cleanup after the nested client attaches.
+Explicit cleanup targets only the registered viewer session or pane.
+Revalidate current resource ownership before cleanup. A reused pane ID
+alone does not authorize terminating a process. Identify an attached
+viewer by its session, terminal and process, and preserve a replacement
+process in a repurposed pane. Exclude the owner and other viewers. If the
+owner was removed outside Sloon and only the viewer's links keep workers
+alive, preserve those links. On a later request, restore the owner from
+a verified surviving Sloon group, including after a viewer is renamed. Restore ownership
+before reusing a worker or cleaning up its last surviving link. If an
+existing matching worker may belong to a conflicting group, report the
+conflict before launching another worker.
+
+Users may remove worker windows through tmux. Closing an original worker
+window removes it across the group. Viewers follow tmux's fallback
+selection, or disappear when their group has no windows. The next explicit
+execution for the removed identity creates a new worker. Worker exit or
+window deletion never triggers an automatic launch.
+
+Report launch and presentation errors to the caller. A failed presentation
+leaves any successfully launched worker available for retry. Clean up
+incomplete viewer creation and preserve the previous display and focus
+when still available. Concurrent or repeated requests for one interface
+must leave at most one live viewer and one Session pane. Keep registration
+and live viewer identity in tmux, validate stable pane, window, and session
+IDs before acting, and treat stale viewer state as recoverable. Record a
+viewer reservation at creation. Reconcile a verified reservation even
+when the consumer exits before publishing the viewer in its outer window.
+Adopt a verified attached viewer or remove a verified unused reservation
+while its worker links are still protected. Incomplete viewer state in
+one interface does not prevent unrelated requests.
+
+Validate the server PID from ``TMUX`` against the server reached through its
+socket before using pane or window IDs. Use bounded tmux subprocess calls
+and bounded serialization scoped to the canonical socket. Separate
+sockets in one directory must make independent progress. Sessions keeps
+no state in a workspace database or external registry. Leave unrelated
+tmux sessions and windows untouched.
+
+Unmanaged execution
+-------------------
+Outside a registered Control pane, creating a worker returns without
+changing the caller's active session or window. If the worker already
+exists, switch the calling tmux client to the worker in ``sloon-sessions``,
+including when the pane is dead. A switch requires exactly one identifiable
+client viewing the calling pane's window. Report zero or multiple candidates
+as a switching error. Clients attached to the owner session see its active
+window according to normal tmux behavior. Operation outside tmux is
+unsupported. Unmanaged execution does not create an embedded viewer.
+
+Sessions uses tmux, its host's POSIX shell, and the Python standard
+library. Worker termination or restart on request, completion notifications,
+enumeration, scheduling, and recovery after server termination or machine
+restart are outside the contract.
 """
 
 from collections.abc import Sequence
 from pathlib import Path
+
+
+def register_interface(control_pane: str) -> None:
+    """Register a managed interface from the tmux workspace launcher.
+
+    Resolve the exact Control pane ID on the launcher's tmux server after
+    both initial panes exist and before starting Control. Record its outer
+    window and Control pane identity in tmux. Registration is idempotent for
+    the same pane and window. A replacement can be registered after the
+    previous Control pane is gone from that window. Report an invalid or
+    conflicting registration without creating a worker, viewer, or pane.
+    The outer window owns the registration lifetime.
+    """
+    ...
+
+
+def open_workspace(name: str, visualize: Sequence[str], control: Sequence[str]) -> None:
+    """Open or recover a tmux workspace for the uniquely identified outer client.
+
+    This launcher entry point shares Sessions' socket validation and
+    serialization. Identify the caller by its exact pane and outer client.
+    Report absent or ambiguous clients and exclude nested viewers as
+    switching targets. Serialize lookup, creation, and registration by
+    workspace window name. Record initialization progress in tmux.
+
+    Reuse a ready workspace and preserve its layout and viewer. Complete
+    interrupted setup or restore missing or exited workspace panes using
+    verified layout metadata. Preserve unrelated panes, live processes,
+    and worker windows during repair. Leave an ambiguous workspace intact
+    and report the conflict. Switch only the validated outer client.
+    """
+    ...
 
 
 def execute(
@@ -47,5 +182,68 @@ def execute(
     command: Sequence[str],
     cwd: Path,
 ) -> None:
-    """Launch a command in a new window or switch to the existing window."""
+    """Launch or reuse a worker and present it according to the caller's pane."""
     ...
+
+
+"""Required Sessions contract and integration tests.
+
+Retain the unmanaged contract suite, including literal argv and cwd,
+immediate exits, normalized identity, concurrent first launch, removal and
+recreation, and client-attribution errors. Add tests on a private tmux
+socket with real clients and PTYs for these managed behaviors.
+
+- Register an existing Control pane without creating a worker or viewer.
+  Reject invalid or conflicting registrations. An unregistered window
+  with a familiar name and the non-Control panes of a registered window
+  use unmanaged execution. Verify the same behavior outside tmux as before.
+- First execute with a new worker and with a worker created from an
+  unmanaged caller. Assert the right-side split, Visualization's full
+  height, the nested client attached to the grouped viewer, the displayed
+  worker, and focus remaining in Control. Assert that the outer client
+  stays on its window. Test multiple clients viewing the same registered
+  window.
+- Switch between two workers and back through the same viewer. Verify
+  unchanged worker window ID, pane ID, PID, and PTY, and preserved shell
+  state, scrollback, and unsaved state in a full-screen terminal application.
+  Verify that switching from Control leaves focus there. Manually focus
+  Session using outer tmux navigation, send interactive input through an
+  attached outer client, and verify terminal resize reaches the worker.
+- Use two managed windows on one server. Verify independent viewer
+  selection and unchanged owner selection when choosing existing windows.
+  Open the same worker from both and verify both can interact with its
+  single PTY under tmux's configured sizing policy.
+- Verify repeated and concurrent requests for one interface and concurrent
+  first launch of one worker from separate interfaces. Inject viewer
+  creation, attach, or window selection failure. Confirm a worker survives
+  the error, incomplete viewer artifacts are removed, an existing usable
+  display is preserved, and a later request succeeds.
+- Close the Session pane and verify the two-pane geometry, worker survival,
+  and viewer cleanup. Recreate it by executing the same node again. Close
+  the outer window with a live worker displayed, detach and reattach an
+  intact interface, and create a fresh interface. Verify worker identity,
+  independent viewer lifetimes, and cleanup when the final viewer leaves.
+- Exercise outer navigation, literal forwarding of reserved keys, and
+  the supported Session close action while an interactive application
+  has focus. Verify focus after closing an active and an inactive pane.
+- Exit a worker and reopen the dead pane with its exit status. Delete the
+  original window while viewed, including deletion of the last worker.
+  Verify native fallback or viewer teardown and a fresh launch only after
+  execution. Remove the owner while linked workers survive and verify
+  ownership can be restored without duplicate launches or lost workers.
+- Verify registration, viewer setup and cleanup, and keyboard setup leave
+  unrelated sessions, windows, clients, and existing global tmux options
+  and bindings alone. Exercise a non-default prefix and lifecycle options.
+- Interrupt initialization after reserving a viewer, before creating its
+  pane, and before publishing the attached viewer. Retry on the same and
+  other interfaces and from a standalone caller. Verify reservation and
+  client cleanup and preservation of workers. Repurpose a former viewer
+  pane before retrying and verify its replacement process survives.
+- Interrupt a worker launch before the command starts and verify a single
+  successful retry. Exercise owner recovery through a renamed viewer
+  without duplicating a live worker.
+- Reject a stale server identity even if a replacement server at the
+  same socket has reused a pane ID. Inject a slow tmux request and verify
+  bounded failure and independent progress on another socket in the same
+  directory.
+"""
