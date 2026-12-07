@@ -90,8 +90,9 @@ terminate the selected node's worker.
 
 Press `s` in normal navigation to find existing workers across workspaces on
 the current tmux server. Type part of a node title, workspace name, or container
-path, then use Up or Down and Enter to display the worker. Escape closes the
-switcher. Both running and exited workers are available. For legacy workers
+path, then use Up or Down and Enter to display the worker. Ctrl+x terminates
+the highlighted worker immediately and keeps the switcher open. Escape closes
+the switcher. Both running and exited workers are available. For legacy workers
 whose workspace path is unknown, the switcher displays their stored workspace
 label and node ID. `:kill` still targets the selected graph node or its
 execution delegate.

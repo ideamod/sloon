@@ -31,11 +31,19 @@ the modal. Distinguish an empty inventory from a filter with no results.
 The modal owns its input, including keys normally bound to graph actions.
 
 Open the existing worker in the current window's Session pane through
-Sessions and dismiss the modal on success. Report an attachment failure
-in the modal. Preserve keyboard focus in Sloon, current workspace, active
-container, graph selection, and sidebar visibility. Collect fresh session
-information only on opening the modal. No worker discovery runs in the
-normal graph view.
+Sessions and dismiss the modal on success. Ctrl+x immediately terminates
+the highlighted worker through Sessions, including exited workers and
+legacy workers whose workspace path is unknown. Show Ctrl+x Kill in
+the shortcut hints. With no highlighted worker, Ctrl+x has no effect.
+
+On successful termination, keep the modal open and refresh its read-only
+inventory with the current search text and cursor intact. Highlight the
+entry at the previous visible index or the last entry when the index
+is past the end. Use the existing empty states. Report attachment,
+termination, and refresh failures through the modal's error message.
+Preserve keyboard focus in Sloon, current workspace, active container,
+graph selection, graph data, and sidebar visibility. Collect fresh session
+information on opening the modal and after successful termination.
 
 Local changes refresh the mounted graph in the same event-loop turn. At
 100 ms intervals, check SQLite's connection change counters and refresh

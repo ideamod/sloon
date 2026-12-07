@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from systems.sessions import attach_worker, list_workers
+from systems.sessions import attach_worker, kill_worker, list_workers
 from systems.sessions.impl.tmux import _Tmux
 from systems.sessions.tests.test_embedded_sessions import fmt, interface, pane_ids, viewer, worker
 from systems.sessions.tests.test_session_recovery import set_caller
@@ -90,7 +90,8 @@ def test_attachment_reuses_pane_and_worker_and_recovers_verified_owner(tmux, mon
     assert worker(tmux, new_view).split()[0] == dead_window
 
 
-def test_disappeared_or_relaunched_worker_is_not_attached(tmux, monkeypatch, tmp_path):
+@pytest.mark.parametrize("operation", [attach_worker, kill_worker])
+def test_disappeared_or_relaunched_worker_is_rejected(tmux, monkeypatch, tmp_path, operation):
     window, prior, app = interface(tmux, monkeypatch, "workspace")
     workspace = tmp_path / "test.sloon"
     tmux.execute(workspace, 1, SHELL, tmp_path)
@@ -99,14 +100,16 @@ def test_disappeared_or_relaunched_worker_is_not_attached(tmux, monkeypatch, tmp
     tmux.kill(workspace, 1)
 
     with pytest.raises(RuntimeError, match="no longer available"):
-        attach_worker(original)
+        operation(original)
     assert list_workers() == ()
     assert pane_ids(tmux, window) == [prior, app]
     assert not viewer(tmux, window)
 
     tmux.execute(workspace, 1, SHELL, tmp_path)
+    replacement = list_workers()
     with pytest.raises(RuntimeError, match="no longer available"):
-        attach_worker(original)
+        operation(original)
+    assert list_workers() == replacement
     assert not viewer(tmux, window)
 
 
@@ -126,3 +129,75 @@ def test_legacy_identity_fallback_and_unlaunched_bootstrap(tmux, monkeypatch, tm
     assert old_with_path.workspace_path == workspace.resolve()
     assert old_with_path.workspace_name == workspace.name
     assert not fmt(tmux, f"{SESSION}:={name}", "#{@sloon_worker_workspace}")
+
+
+@pytest.mark.parametrize("exited, copies", [(False, 1), (False, 2), (True, 2)])
+def test_kill_worker_closes_only_its_displays(tmux, monkeypatch, tmp_path, exited, copies):
+    other, _, other_app = interface(tmux, monkeypatch, "other")
+    targets = [interface(tmux, monkeypatch, f"target-{index}") for index in range(copies)]
+    unrelated = tmp_path / "unrelated.sloon"
+    foreign = tmp_path / "foreign.sloon"
+    command = ("/bin/sh", "-c", "exit 7") if exited else SHELL
+    tmux.execute(unrelated, 1, SHELL, tmp_path, source=other_app)
+    other_view, other_pane = viewer(tmux, other)
+    other_identity = worker(tmux, other_view)
+    for window, _, pane in targets:
+        tmux.execute(foreign, 1, command, tmp_path, source=pane)
+        tmux_view, _ = viewer(tmux, window)
+        target_window = worker(tmux, tmux_view).split()[0]
+    if exited:
+        eventually(lambda: tmux.dead(target_window))
+    set_caller(tmux, other_app, monkeypatch)
+    target = next(item for item in list_workers() if item.workspace_path == foreign.resolve())
+    assert target.running != exited
+
+    kill_worker(target)
+
+    assert set(tmux.windows()) == {other_identity.split()[0]}
+    assert viewer(tmux, other) == [other_view, other_pane]
+    assert worker(tmux, other_view) == other_identity
+    assert fmt(tmux, other, "#{pane_id}") == other_app
+    for window, prior, app in targets:
+        assert pane_ids(tmux, window) == [prior, app]
+        assert fmt(tmux, window, "#{pane_id}") == app
+
+
+def test_can_kill_legacy_worker_without_a_workspace_path(tmux, monkeypatch, tmp_path):
+    outer, prior, app = interface(tmux, monkeypatch, "legacy-view")
+    digest = hashlib.sha256(os.fsencode(tmp_path / "legacy.sloon")).hexdigest()
+    tmux.run("new-session", "-d", "-s", SESSION, "-n", f"legacy-sloon-12-{digest}", *SHELL)
+    tmux.run("set-option", "-w", "-t", f"={SESSION}:", "remain-on-exit", "on")
+    set_caller(tmux, app, monkeypatch)
+    (legacy,) = list_workers()
+    assert legacy.workspace_path is None
+    attach_worker(legacy)
+
+    kill_worker(legacy)
+
+    assert list_workers() == ()
+    assert pane_ids(tmux, outer) == [prior, app]
+    assert fmt(tmux, outer, "#{pane_id}") == app
+
+
+def test_kill_worker_revalidates_its_pane_in_the_tmux_command_queue(tmux, monkeypatch, tmp_path):
+    outer, _, app = interface(tmux, monkeypatch, "race")
+    tmux.execute(tmp_path / "target.sloon", 1, SHELL, tmp_path, source=app)
+    view, panel = viewer(tmux, outer)
+    window, pane, pid, _ = worker(tmux, view).split()
+    set_caller(tmux, app, monkeypatch)
+    (entry,) = list_workers()
+    run = _Tmux.run
+
+    def replace_before_kill(self, *args, **kwargs):
+        if args[-1] == "display-message -p sloon-worker-ownership-changed":
+            tmux.run("respawn-pane", "-k", "-t", pane, "/bin/sleep", "300")
+        return run(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Tmux, "run", replace_before_kill)
+    with pytest.raises(RuntimeError, match="Cannot verify ownership"):
+        kill_worker(entry)
+
+    assert set(tmux.windows()) == {window}
+    assert fmt(tmux, pane, "#{pane_dead}") == "0"
+    assert fmt(tmux, pane, "#{pane_pid}") != pid
+    assert viewer(tmux, outer) == [view, panel]

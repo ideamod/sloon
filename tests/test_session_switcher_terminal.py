@@ -98,6 +98,29 @@ def test_switcher_attaches_existing_cross_workspace_workers_and_leaves_kill_scop
     assert set(tmux.windows()) == {dead, live}
     assert worker(tmux, session).split()[0] == live
     assert fmt(tmux, window, "#{pane_id}") == app
+    input_keys(terminal, b"s")
+    capture(tmux, app, "Ctrl+x Kill")
+    input_keys(terminal, b"build")
+    capture(tmux, app, "build")
+    input_keys(terminal, b"\x1b[B")
+    input_keys(terminal, b"\x18")
+    eventually(lambda: live not in tmux.windows())
+    assert set(tmux.windows()) == {dead}
+    assert pane_ids(tmux, window) == [app]
+    capture(tmux, app, "Finished job")
+    capture(tmux, app, "build")
+    capture(tmux, app, "Ctrl+x Kill")
+    assert fmt(tmux, window, "#{pane_id}") == app
+
+    input_keys(terminal, b"\x18")
+    capture(tmux, app, "No Sloon sessions")
+    input_keys(terminal, b"\x18")
+    capture(tmux, app, "No Sloon sessions")
+    input_keys(terminal, b"\x1b")
+    capture(tmux, app, "SELECTED NODE")
+    assert fmt(tmux, window, "#{pane_id}") == app
+    assert tmux.client_location(client) == "origin:home"
+
     with closing(Storage.open(home, read_only=True)) as storage:
         graph_ui = open_graph_ui(storage.connection())
         assert graph_ui.get_active_container_id() == str(enclosing)

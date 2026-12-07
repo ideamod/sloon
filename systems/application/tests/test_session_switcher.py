@@ -77,8 +77,8 @@ def test_modal_search_navigation_and_attachment_preserve_graph_state(tmp_path, m
         discovery = Mock(return_value=workers)
         metadata = Mock(wraps=resolve_entries)
         attach = Mock()
-        monkeypatch.setattr(application, "list_workers", discovery)
-        monkeypatch.setattr(application, "resolve_entries", metadata)
+        monkeypatch.setattr(session_switcher, "list_workers", discovery)
+        monkeypatch.setattr(session_switcher, "resolve_entries", metadata)
         monkeypatch.setattr(session_switcher, "attach_worker", attach)
         app = application.SloonApp(nodes, graph_ui, workspace, connection)
         before = (workspace / "workspace.db").read_bytes()
@@ -130,7 +130,7 @@ def test_empty_no_matches_and_attachment_failure_keep_modal_safe(tmp_path, monke
         app = application.SloonApp(nodes, open_graph_ui(conn), workspace, conn)
         discovery = Mock(side_effect=[(), (_worker(None),)])
         attach = Mock(side_effect=RuntimeError("Worker disappeared"))
-        monkeypatch.setattr(application, "list_workers", discovery)
+        monkeypatch.setattr(session_switcher, "list_workers", discovery)
         monkeypatch.setattr(session_switcher, "attach_worker", attach)
 
         async def exercise():
@@ -158,3 +158,101 @@ def test_empty_no_matches_and_attachment_failure_keep_modal_safe(tmp_path, monke
                 assert discovery.call_count == 2
 
         asyncio.run(exercise())
+
+
+def test_repeated_kills_preserve_filter_and_nearest_entry(tmp_path, monkeypatch):
+    workspace = tmp_path / "home.sloon"
+    other = tmp_path / "other.sloon"
+    foreign = tuple(_worker(other, node, running=node != 3) for node in range(1, 4))
+    home = _worker(workspace, 4)
+    discovery = Mock(side_effect=[
+        (*foreign, home), (foreign[0], foreign[2], home), (foreign[0], home), (home,), (),
+    ])
+    terminate = Mock()
+    monkeypatch.setattr(session_switcher, "list_workers", discovery)
+    monkeypatch.setattr(session_switcher, "kill_worker", terminate)
+    with closing(Storage.initialize(workspace)) as storage:
+        connection = storage.connection()
+        nodes = Nodes(connection)
+        graph_ui = open_graph_ui(connection)
+        container = nodes.create_node(type="container", title="Container")
+        selected = nodes.create_node(title="Selected", container_id=str(container))
+        graph_ui.select_node(selected)
+        graph_ui.set_active_container_id(str(container))
+        app = application.SloonApp(nodes, graph_ui, workspace, connection)
+        before = (workspace / "workspace.db").read_bytes()
+
+        async def exercise():
+            async with app.run_test() as pilot:
+                sidebar = app.query_one("#control-sidebar")
+                await pilot.press("tab", "s", *"other", "down")
+                modal = app.screen
+                query = modal.query_one(Input)
+                options = modal.query_one(OptionList)
+                message = modal.query_one("#session-message", Static)
+                hints = modal.query_one("#session-hints", Static)
+                assert "Ctrl+x Kill" in hints.content
+                assert options.highlighted == 1
+
+                await pilot.press("ctrl+x")
+                assert modal is app.screen
+                assert query.value == "other" and query.has_focus
+                assert options.highlighted == 1
+                assert "Node #3" in options.highlighted_option.prompt.plain
+
+                await pilot.press("ctrl+x")
+                assert options.highlighted == 0
+                assert "Node #1" in options.highlighted_option.prompt.plain
+
+                await pilot.press("ctrl+x", "ctrl+x")
+                assert options.highlighted is None
+                assert message.content == "No matching sessions"
+                assert discovery.call_count == 4
+
+                query.value = ""
+                await pilot.pause()
+                await pilot.press("ctrl+x", "ctrl+x")
+                assert query.has_focus
+                assert message.content == "No Sloon sessions"
+                assert options.highlighted is None
+                assert sidebar.display
+                assert modal is app.screen
+
+                await pilot.press("escape")
+                assert app.screen.focused is None
+                assert sidebar.display
+
+        asyncio.run(exercise())
+        assert [call.args[0] for call in terminate.call_args_list] == [foreign[1], foreign[2], foreign[0], home]
+        assert discovery.call_count == 5
+        assert graph_ui.get_selected_node() == selected
+        assert graph_ui.get_active_container_id() == str(container)
+        assert (workspace / "workspace.db").read_bytes() == before
+
+
+def test_kill_and_refresh_failures_leave_the_switcher_usable(tmp_path, monkeypatch):
+    workspace = tmp_path / "home.sloon"
+    workers = (_worker(None, 1), _worker(None, 2))
+    discovery = Mock(side_effect=[workers, RuntimeError("Inventory unavailable"), ()])
+    terminate = Mock(side_effect=[RuntimeError("Worker disappeared"), None, None])
+    monkeypatch.setattr(session_switcher, "list_workers", discovery)
+    monkeypatch.setattr(session_switcher, "kill_worker", terminate)
+
+    async def exercise():
+        app = application.SloonApp(Nodes(connection), open_graph_ui(connection), workspace, connection)
+        async with app.run_test() as pilot:
+            await pilot.press("s", "ctrl+x")
+            message = app.screen.query_one("#session-message", Static)
+            assert message.content == "Worker disappeared"
+            assert discovery.call_count == 1
+            await pilot.press("down", "ctrl+x")
+            assert message.content == "Could not list sessions: Inventory unavailable"
+            assert app.screen.query_one(OptionList).option_count == 1
+            await pilot.press("ctrl+x")
+            assert message.content == "No Sloon sessions"
+            assert app.screen.is_modal
+
+    with closing(Storage.initialize(workspace)) as storage:
+        connection = storage.connection()
+        asyncio.run(exercise())
+    assert [call.args[0] for call in terminate.call_args_list] == [workers[0], workers[1], workers[0]]

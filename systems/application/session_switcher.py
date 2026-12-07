@@ -17,7 +17,7 @@ from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from systems.nodes import Nodes, NodesError
-from systems.sessions import Worker, attach_worker
+from systems.sessions import Worker, attach_worker, kill_worker, list_workers
 from systems.storage import Storage
 
 
@@ -96,6 +96,7 @@ class SessionSwitcher(ModalScreen[None]):
         Binding("escape", "dismiss", show=False, priority=True),
         Binding("up", "previous", show=False, priority=True),
         Binding("down", "next", show=False, priority=True),
+        Binding("ctrl+x", "kill_worker", "Kill", show=False, priority=True),
     ]
 
     DEFAULT_CSS = """
@@ -111,14 +112,16 @@ class SessionSwitcher(ModalScreen[None]):
     }
     #session-switcher-title { text-style: bold; }
     #session-options { height: auto; max-height: 12; }
-    #session-message { height: auto; color: $text-muted; }
+    #session-message, #session-hints { height: auto; color: $text-muted; }
     #session-message.error { color: $error; }
     """
 
-    def __init__(self, entries: Sequence[SessionEntry], error: str = "") -> None:
+    def __init__(self, workspace_path: Path) -> None:
         super().__init__()
-        self._entries = tuple((entry, entry.search_text) for entry in entries)
-        self._discovery_error = error
+        self._workspace_path = workspace_path
+        self._entries: dict[str, tuple[SessionEntry, str]] = {}
+        self._next_option_id = 0
+        self._discovery_error = ""
 
     def compose(self) -> ComposeResult:
         with Vertical(id="session-switcher"):
@@ -126,10 +129,29 @@ class SessionSwitcher(ModalScreen[None]):
             yield Input(placeholder="Search sessions", id="session-query", compact=True)
             yield OptionList(id="session-options", compact=True)
             yield Static(id="session-message", markup=False)
+            yield Static("↑/↓ Select  Enter Open  Ctrl+x Kill  Esc Close", id="session-hints")
 
     def on_mount(self) -> None:
         self.query_one("#session-query", Input).focus()
-        self._filter("")
+        self._refresh_inventory()
+
+    def _refresh_inventory(self, index: int = 0) -> None:
+        try:
+            workers = list_workers(known_workspaces=(self._workspace_path,))
+            entries = resolve_entries(workers)
+        except (OSError, RuntimeError) as error:
+            self._discovery_error = f"Could not list sessions: {error}"
+        else:
+            # Queued selection events from the previous inventory keep
+            # their old option IDs and can't target a different worker.
+            self._entries = {
+                str(option_id): (entry, entry.search_text)
+                for option_id, entry in enumerate(entries, self._next_option_id)
+            }
+            self._next_option_id += len(entries)
+            self._discovery_error = ""
+        self._filter(self.query_one(Input).value, index)
+
 
     def _message(self, text: str, *, error: bool = False) -> None:
         message = self.query_one("#session-message", Static)
@@ -137,17 +159,17 @@ class SessionSwitcher(ModalScreen[None]):
         message.set_class(error, "error")
         message.display = bool(text)
 
-    def _filter(self, value: str) -> None:
+    def _filter(self, value: str, index: int = 0) -> None:
         terms = value.casefold().split()
         matches = [
-            Option(entry.render(), id=str(index))
-            for index, (entry, text) in enumerate(self._entries)
+            Option(entry.render(), id=option_id)
+            for option_id, (entry, text) in self._entries.items()
             if all(term in text for term in terms)
         ]
         options = self.query_one(OptionList)
         options.clear_options().add_options(matches)
         options.display = bool(matches)
-        options.highlighted = 0 if matches else None
+        options.highlighted = min(index, len(matches) - 1) if matches else None
         if self._discovery_error:
             self._message(self._discovery_error, error=True)
         elif not self._entries:
@@ -165,14 +187,32 @@ class SessionSwitcher(ModalScreen[None]):
     def action_next(self) -> None:
         self.query_one(OptionList).action_cursor_down()
 
+    def action_kill_worker(self) -> None:
+        options = self.query_one(OptionList)
+        index = options.highlighted
+        if index is None:
+            return
+        option_id = options.get_option_at_index(index).id
+        assert option_id is not None
+        entry, _ = self._entries[option_id]
+        try:
+            kill_worker(entry.worker)
+        except (OSError, RuntimeError) as error:
+            self._message(str(error), error=True)
+        else:
+            del self._entries[option_id]
+            self._refresh_inventory(index)
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
         self.query_one(OptionList).action_select()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
-        assert event.option_id is not None
-        entry, _ = self._entries[int(event.option_id)]
+        selected = self._entries.get(event.option_id) if event.option_id is not None else None
+        if selected is None:
+            return
+        entry, _ = selected
         try:
             attach_worker(entry.worker)
         except (OSError, RuntimeError) as error:

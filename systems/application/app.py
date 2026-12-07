@@ -12,10 +12,10 @@ from systems.control.app import ControlApp
 from systems.graph_ui.spec.api import GraphUIAPI
 from systems.nodes import Nodes
 from systems.node_types import resolve_node_type
-from systems.sessions import application_interface, list_workers
+from systems.sessions import application_interface
 from systems.visualization import open_visualization
 
-from .session_switcher import SessionSwitcher, resolve_entries
+from .session_switcher import SessionSwitcher
 
 
 class SloonApp(ControlApp):
@@ -78,13 +78,7 @@ class SloonApp(ControlApp):
             self.call_after_refresh(self._refresh_selected_node_info)
 
     def action_switch_session(self) -> None:
-        try:
-            workers = list_workers(known_workspaces=(self._workspace_path,))
-        except (OSError, RuntimeError) as error:
-            switcher = SessionSwitcher((), f"Could not list sessions: {error}")
-        else:
-            switcher = SessionSwitcher(resolve_entries(workers))
-        self.push_screen(switcher, self._session_switcher_closed)
+        self.push_screen(SessionSwitcher(self._workspace_path), self._session_switcher_closed)
 
     def _session_switcher_closed(self, _result: None) -> None:
         self._refresh_workspace()

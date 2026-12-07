@@ -662,26 +662,45 @@ def list_workers(*, known_workspaces: Sequence[Path] = ()) -> tuple[Worker, ...]
                                             worker.node_id, worker._identity)))
 
 
+_WORKER_UNAVAILABLE = "The selected Sloon session has closed or is no longer available"
+
+
+def _verify_worker_server(tmux: _Tmux, worker: Worker) -> None:
+    if (tmux.socket, tmux.pid) != (worker._server_socket, worker._server_pid):
+        raise RuntimeError(_WORKER_UNAVAILABLE)
+
+
+def _existing_worker_links(tmux: _Tmux, worker: Worker) -> set[str]:
+    entry = _worker_inventory(tmux).get(worker._window_id)
+    if entry is None:
+        raise RuntimeError(_WORKER_UNAVAILABLE)
+    current, links = entry
+    if (current._identity, current._attempt, current._pane_id, current._pane_pid) != (
+        worker._identity, worker._attempt, worker._pane_id, worker._pane_pid
+    ):
+        raise RuntimeError(_WORKER_UNAVAILABLE)
+    return links
+
+
 def attach_worker(worker: Worker) -> None:
     tmux = _Tmux()
-    missing = "The selected Sloon session has closed or is no longer available"
-    if (tmux.socket, tmux.pid) != (worker._server_socket, worker._server_pid):
-        raise RuntimeError(missing)
+    _verify_worker_server(tmux, worker)
     with tmux.serialized():
         origin = tmux.pane_window(tmux.pane)
         role = _interface_role(tmux, origin) if origin else None
         if role is None:
             raise RuntimeError("The calling pane is not a registered Sloon interface")
-        entry = _worker_inventory(tmux).get(worker._window_id)
-        if entry is None:
-            raise RuntimeError(missing)
-        current, links = entry
-        if (current._identity, current._attempt, current._pane_id, current._pane_pid) != (
-            worker._identity, worker._attempt, worker._pane_id, worker._pane_pid
-        ):
-            raise RuntimeError(missing)
-        _restore_owner(tmux, current._identity, links=links)
-        _present(tmux, origin, current._window_id, role)
+        links = _existing_worker_links(tmux, worker)
+        _restore_owner(tmux, worker._identity, links=links)
+        _present(tmux, origin, worker._window_id, role)
+
+
+def kill_worker(worker: Worker) -> None:
+    tmux = _Tmux()
+    _verify_worker_server(tmux, worker)
+    with tmux.serialized():
+        links = _existing_worker_links(tmux, worker)
+        _kill_window(tmux, worker._window_id, worker._identity, links, expected=worker)
 
 
 def _killable_pane(tmux: _Tmux, window: str, name: str) -> tuple[str, str, str]:
@@ -739,40 +758,53 @@ def kill(
             window, links = _worker_links(tmux, name)
         if not window:
             return
-        owner, views = _verified_worker_links(_sessions(tmux), set(links))
-        group = views[0].group if owner is None else owner.group
-        verified_links = set(links)
-        pane, pid, marker = _killable_pane(tmux, window, name)
-        if owner is None:
-            _restore_owner(tmux, name, links=verified_links)
-            owner = next((entry for entry in _sessions(tmux) if entry.name == _SESSION), None)
-            if owner is None or owner.group != group:
-                raise RuntimeError(_OWNERSHIP_CONFLICT)
-            verified_links.add(owner.id)
+        _kill_window(tmux, window, name, set(links))
 
-        # Build the set of linked session IDs using only stable tmux IDs.
-        # Verify it alongside the process and window identity in the server
-        # queue before closing any panes or removing the window.
-        linked = f"#{{S:#{{W:#{{?{_matches('#{window_id}', window)},#{{session_id}}|,}}}}}}"
-        snapshot = tmux.format(window, linked)
-        if set(snapshot.rstrip("|").split("|")) != verified_links:
+
+def _kill_window(
+    tmux: _Tmux, window: str, name: str, links: set[str], *, expected: Worker | None = None,
+) -> None:
+    owner, views = _verified_worker_links(_sessions(tmux), links)
+    pane, pid, marker = _killable_pane(tmux, window, name)
+    if expected is not None:
+        if (pane, pid) != (expected._pane_id, expected._pane_pid):
+            raise RuntimeError(_WORKER_UNAVAILABLE)
+        if expected._attempt and not re.fullmatch(r"[0-9a-f]{32}", expected._attempt):
             raise RuntimeError(_OWNERSHIP_CONFLICT)
-        checks = (
-            _matches("#{window_id}", window),
-            _matches("#{window_panes}", "1"),
-            _matches("#{pane_id}", pane),
-            _matches("#{pane_pid}", pid),
-            _matches(linked, snapshot),
-            marker,
-        )
-        condition = checks[-1]
-        for check in reversed(checks[:-1]):
-            condition = f"#{{&&:{check},{condition}}}"
-        commands = []
-        for view in views:
-            commands.extend(_close_worker_view(tmux, view, window))
-        commands.extend(("kill-window", "-t", window))
-        result = tmux.run("if-shell", "-F", "-t", pane, condition, _script(commands),
-                          "display-message -p sloon-worker-ownership-changed")
-        if result == "sloon-worker-ownership-changed":
+        attempt = _matches(f"#{{{_ATTEMPT}}}", expected._attempt)
+        marker = f"#{{&&:{marker},{attempt}}}"
+    verified_links = set(links)
+    if owner is None:
+        group = views[0].group
+        _restore_owner(tmux, name, links=verified_links)
+        owner = next((entry for entry in _sessions(tmux) if entry.name == _SESSION), None)
+        if owner is None or owner.group != group:
             raise RuntimeError(_OWNERSHIP_CONFLICT)
+        verified_links.add(owner.id)
+
+    # Build the set of linked session IDs using only stable tmux IDs.
+    # Verify it alongside the process and window identity in the server
+    # queue before closing any panes or removing the window.
+    linked = f"#{{S:#{{W:#{{?{_matches('#{window_id}', window)},#{{session_id}}|,}}}}}}"
+    snapshot = tmux.format(window, linked)
+    if set(snapshot.rstrip("|").split("|")) != verified_links:
+        raise RuntimeError(_OWNERSHIP_CONFLICT)
+    checks = (
+        _matches("#{window_id}", window),
+        _matches("#{window_panes}", "1"),
+        _matches("#{pane_id}", pane),
+        _matches("#{pane_pid}", pid),
+        _matches(linked, snapshot),
+        marker,
+    )
+    condition = checks[-1]
+    for check in reversed(checks[:-1]):
+        condition = f"#{{&&:{check},{condition}}}"
+    commands = []
+    for view in views:
+        commands.extend(_close_worker_view(tmux, view, window))
+    commands.extend(("kill-window", "-t", window))
+    result = tmux.run("if-shell", "-F", "-t", pane, condition, _script(commands),
+                      "display-message -p sloon-worker-ownership-changed")
+    if result == "sloon-worker-ownership-changed":
+        raise RuntimeError(_OWNERSHIP_CONFLICT)

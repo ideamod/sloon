@@ -144,6 +144,14 @@ in every managed interface. Preserve unrelated workers, viewers, windows,
 panes, and workspaces, and leave keyboard focus in the application when invoked
 there. The next execution for that identity launches a fresh worker.
 
+An inventory entry can also target termination directly. Revalidate its
+server, worker window, pane, process, and launch identity under the same
+lock. Use the same ownership checks, owner recovery, and viewer cleanup as
+node-targeted termination. Resolve no node or workspace metadata and
+follow no delegation. A stale, missing, or replaced worker raises an
+error and cannot authorize terminating a replacement. A worker that has
+exited in place remains eligible.
+
 Report launch and presentation errors to the caller. A failed presentation
 leaves any successfully launched worker available for retry. Clean up
 incomplete viewer creation and preserve the previous display and focus
@@ -252,6 +260,11 @@ def list_workers(*, known_workspaces: Sequence[Path] = ()) -> tuple[Worker, ...]
 
 def attach_worker(worker: Worker) -> None:
     """Present the exact existing worker in the registered calling interface."""
+    ...
+
+
+def kill_worker(worker: Worker) -> None:
+    """Terminate the exact worker identified by an inventory entry."""
     ...
 
 

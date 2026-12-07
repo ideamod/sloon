@@ -7,7 +7,8 @@ Terminal interaction contract:
   property input use transient controls independently of the sidebar.
   Visibility changes never modify graph or Graph UI state. The application
   reserves ``s`` in normal mode for the session switcher. Typing ``s`` in
-  a Control input continues to enter text.
+  a Control input continues to enter text. Ctrl+x inside the switcher
+  targets its highlighted worker independently of Control selection.
 - The exact command ``:kill`` invokes Sessions termination for the selected
   node in the current workspace, independent of node type. When execution
   delegates through a Container, the current delegate's worker is the
