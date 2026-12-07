@@ -159,8 +159,8 @@ def test_lazily_views_legacy_worker_and_repeated_closure(tmux, monkeypatch, tmp_
         session, pane = viewer(tmux, window)
         assert sorted(pane_ids(tmux, window)) == sorted([visual, control, pane])
         assert fmt(tmux, visual, "#{pane_height}") == original_size
-        assert fmt(tmux, control, "#{pane_left}") == fmt(tmux, pane, "#{pane_left}")
-        assert int(fmt(tmux, control, "#{pane_top}")) < int(fmt(tmux, pane, "#{pane_top}"))
+        assert int(fmt(tmux, pane, "#{pane_left}")) > int(fmt(tmux, control, "#{pane_left}"))
+        assert fmt(tmux, pane, "#{pane_height}") == fmt(tmux, window, "#{window_height}")
         assert fmt(tmux, window, "#{pane_id}") == control
         assert fmt(tmux, f"{session}:", "#{session_group}") == SESSION
         assert tmux.client_location(outer) == "sloon-app:home"
@@ -293,17 +293,17 @@ def test_native_keyboard_navigation_prefix_and_closure(tmux, monkeypatch, tmp_pa
     identity = worker(tmux, session)
     capture(tmux, identity.split()[1], "READY")
     assert fmt(tmux, window, "#{pane_id}") == control
-    input_keys(terminal, b"\x01\x1b[B")
+    input_keys(terminal, b"\x01\x1b[C")
     eventually(lambda: fmt(tmux, window, "#{pane_id}") == pane)
     # Commands entered at the outer prompt have the same target pane.
     tmux.run("send-prefix", "-t", pane)
     tmux.run("send-prefix", "-2", "-t", pane)
     eventually(lambda: (tmp_path / "keys").exists() and (tmp_path / "keys").read_bytes() == b"\x01\x07")
 
-    input_keys(terminal, b"\x01\x1b[A")
+    input_keys(terminal, b"\x01\x1b[D")
     eventually(lambda: fmt(tmux, window, "#{pane_id}") == control)
     input_keys(terminal, b"\x01:")
-    input_keys(terminal, b"kill-pane -t '{down-of}'\r")
+    input_keys(terminal, b"kill-pane -t '{right-of}'\r")
     eventually(lambda: session not in sessions(tmux))
     assert pane_ids(tmux, window) == [visual, control]
     assert fmt(tmux, window, "#{pane_id}") == control

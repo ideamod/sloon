@@ -1,0 +1,7 @@
+dependencies:
+  - control
+  - graph_ui
+  - nodes
+  - node_types
+  - sessions
+  - visualization

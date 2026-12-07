@@ -27,8 +27,11 @@ sloon graph
 sloon
 ```
 
-`sloon home.sloon` opens Control directly. Sloon never searches parent
-directories, scans the current directory, or selects a workspace implicitly.
+`sloon home.sloon` opens the interactive graph directly. The explicit
+`app`, `control`, and `visualize` commands open the same application.
+The `visualize` alias now has the editing capabilities of the application.
+Sloon never searches parent directories, scans the current directory, or
+selects a workspace implicitly.
 
 `graph` returns every node with exactly its stored properties and every edge in
 one consistent snapshot. `graph NODE_ID` returns the induced subgraph reachable

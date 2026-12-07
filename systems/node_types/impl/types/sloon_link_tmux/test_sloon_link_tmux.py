@@ -15,14 +15,14 @@ def _context(param: str) -> NodeContext:
     )
 
 
-def test_workspace_delegates_name_and_commands(tmp_path, monkeypatch):
+def test_workspace_delegates_name_and_application_command(tmp_path, monkeypatch):
     workspace = tmp_path / "home with spaces.sloon"
     workspace.mkdir()
     launch = Mock()
     monkeypatch.setattr(sloon_link_tmux.sessions, "open_workspace", launch)
     SloonLinkTmux().execute(_context(f"  {workspace}\n"))
     prefix = (*sloon_link_tmux.SLOON_COMMAND, "--workspace", str(workspace.resolve()))
-    launch.assert_called_once_with(str(workspace), (*prefix, "visualize"), (*prefix, "control"))
+    launch.assert_called_once_with(str(workspace), (*prefix, "app"))
 
 
 @pytest.mark.parametrize("param", ["relative.sloon", "/tmp/workspace.sloop"])

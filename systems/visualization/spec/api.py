@@ -1,16 +1,18 @@
 """Public contract for terminal graph visualization.
 
-Visualization is a read-only terminal viewer. Graph UI supplies the selected
+Visualization supplies a read-only, embeddable Textual graph viewport. Graph UI supplies the selected
 layout for the effective active container, including the root graph. A missing
 or invalid container ancestry uses the same root fallback as Mind Map mode.
 The viewer supports Mind Map and Free Logical Layout.
-The visualization command opens initialized workspaces with SQLite writes
-disabled. A workspace without a layout settings table uses Mind Map without
-changing its schema.
+Visualization reads workspace state through the supplied interfaces. A
+workspace without a layout settings table uses Mind Map without changing its
+schema.
 """
 
 from pathlib import Path
 from typing import Callable, Protocol
+
+from textual.containers import ScrollableContainer
 
 from systems.geometry.spec.api import GeometryAPI
 from systems.geometry.spec.schema import Size
@@ -18,6 +20,24 @@ from systems.graph_ui.spec.api import GraphUIAPI
 from systems.mind_map.logical_layout.spec.api import MindMapLogicalLayoutAPI
 from systems.nodes import Nodes
 from systems.node_types.spec.api import NodeType
+
+
+class GraphViewport(ScrollableContainer):
+    """Graph widget owned by Visualization and mounted by the application."""
+
+    @property
+    def background_color(self) -> str:
+        """Return the configured canvas background."""
+        ...
+
+    def refresh_graph(self) -> bool:
+        """Read current dependencies and display a new snapshot when changed.
+
+        Return false and keep the last valid snapshot if a refresh fails.
+        The host decides when updates are needed. Resizing the widget only
+        changes the visible region of the existing snapshot.
+        """
+        ...
 
 
 class VisualizationAPI(Protocol):
@@ -63,6 +83,10 @@ class VisualizationAPI(Protocol):
     methods are intended to be called from the same application/UI thread;
     thread-safe refresh is not part of this contract.
     """
+
+    def create_viewport(self) -> GraphViewport:
+        """Create a viewport initialized with the current snapshot."""
+        ...
 
     def run(self) -> None:
         """Launch the Textual viewer and block until it exits.

@@ -147,7 +147,7 @@ def test_replaced_control_registration_uses_live_pane(tmux, monkeypatch):
     replacement = tmux.run("split-window", "-dh", "-t", visual, "-P", "-F", "#{pane_id}", "/bin/sh")
     set_caller(tmux, replacement, monkeypatch)
     register_interface(replacement)
-    assert fmt(tmux, outer, "#{@sloon_control_pane}") == replacement
+    assert fmt(tmux, outer, "#{@sloon_application_pane}") == replacement
 
 
 @pytest.mark.parametrize("operation", [execute, kill])

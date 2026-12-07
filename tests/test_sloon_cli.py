@@ -549,7 +549,7 @@ def test_storage_closes_after_success_and_failure(
         failing.connection().execute("SELECT 1")
 
 
-def test_interactive_control_opens_by_path_or_from_inside_workspace(
+def test_interactive_app_opens_by_path_or_from_inside_workspace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -558,9 +558,9 @@ def test_interactive_control_opens_by_path_or_from_inside_workspace(
     workspace = tmp_path / "home.sloon"
     calls: list[list[int]] = []
 
-    import systems.control.app as application
+    import systems.application.app as application
 
-    def fake_main(nodes, _graph_ui, workspace_path):
+    def fake_main(nodes, _graph_ui, workspace_path, _connection):
         assert workspace_path == workspace.resolve()
         calls.append(nodes.list_nodes())
 
@@ -574,7 +574,7 @@ def test_interactive_control_opens_by_path_or_from_inside_workspace(
     assert calls == [[], [], [], []]
 
 
-@pytest.mark.parametrize("command", ["control", "visualize"])
+@pytest.mark.parametrize("command", ["app", "control", "visualize"])
 def test_application_entry_points_receive_composed_consumers_and_close_storage(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -584,12 +584,9 @@ def test_application_entry_points_receive_composed_consumers_and_close_storage(
     assert sloon.main(["init", "home"]) == 0
     captured = {}
 
-    if command == "control":
-        import systems.control.app as application
-    else:
-        import systems.visualization.app as application
+    import systems.application.app as application
 
-    def fake_main(nodes, graph_ui, workspace_path):
+    def fake_main(nodes, graph_ui, workspace_path, _connection):
         assert workspace_path == (tmp_path / "home.sloon").resolve()
         captured["nodes"] = nodes
         captured["graph_ui"] = graph_ui
@@ -603,11 +600,12 @@ def test_application_entry_points_receive_composed_consumers_and_close_storage(
 
 
 @pytest.mark.parametrize("layout", ["mind-map", "free"])
-def test_visualization_starts_with_sqlite_writes_disabled(tmp_path, monkeypatch, layout):
+def test_interactive_app_opens_both_layouts_without_writing_at_startup(tmp_path, monkeypatch, layout):
     from systems.node_types.impl import resolver
-    from systems.visualization import app as application
-    from systems.visualization.impl.visualization import _GraphCanvas, _VisualizationApp
+    from systems.application.app import SloonApp
+    from systems.visualization.impl.visualization import _GraphCanvas
 
+    monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.setattr(resolver, "_registry", None)
     monkeypatch.chdir(tmp_path)
     assert sloon.main(["init", "home"]) == 0
@@ -617,7 +615,7 @@ def test_visualization_starts_with_sqlite_writes_disabled(tmp_path, monkeypatch,
     try:
         connection = storage.connection()
         nodes = Nodes(connection)
-        node_id = nodes.create_node(title="Graph", free_x="0", free_y="0")
+        nodes.create_node(title="Graph", free_x="0", free_y="0")
         ui = open_graph_ui(connection)
         ui.set_node_width(16)
         if layout == "free":
@@ -630,13 +628,6 @@ def test_visualization_starts_with_sqlite_writes_disabled(tmp_path, monkeypatch,
         storage.close()
     before = database.read_bytes()
 
-    start_viewer = application.main
-
-    def check_read_only(nodes, graph_ui, workspace_path):
-        with pytest.raises(sqlite3.OperationalError, match="readonly database"):
-            nodes.set(node_id, "title", "Changed")
-        start_viewer(nodes, graph_ui, workspace_path)
-
     def run_headless(viewer):
         async def exercise():
             async with viewer.run_test():
@@ -646,9 +637,8 @@ def test_visualization_starts_with_sqlite_writes_disabled(tmp_path, monkeypatch,
 
         asyncio.run(exercise())
 
-    monkeypatch.setattr(application, "main", check_read_only)
-    monkeypatch.setattr(_VisualizationApp, "run", run_headless)
-    assert sloon.main(["--workspace", str(workspace), "visualize"]) == 0
+    monkeypatch.setattr(SloonApp, "run", run_headless)
+    assert sloon.main(["--workspace", str(workspace), "app"]) == 0
     assert database.read_bytes() == before
 
 
@@ -687,13 +677,14 @@ def test_visualization_launcher_reports_invalid_installed_node_type(
     )
 
 
-def test_interactive_apps_render_and_execute_external_node_in_selected_workspace(
+def test_interactive_app_renders_and_executes_external_node_in_selected_workspace(
     tmp_path: Path,
     isolated_home: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from systems.control.app import ControlApp
-    from systems.visualization.impl.visualization import _VisualizationApp
+    from systems.application.app import SloonApp
+    from systems.node_types.impl import resolver
+    from systems.visualization.impl.visualization import _GraphCanvas
 
     package = isolated_home / ".sloon" / "types" / "cli_context_probe"
     package.mkdir(parents=True)
@@ -715,6 +706,8 @@ def test_interactive_apps_render_and_execute_external_node_in_selected_workspace
         node_type = ContextProbe()
     """), encoding="utf-8")
 
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setattr(resolver, "_registry", None)
     monkeypatch.chdir(tmp_path)
     workspace_name = "selected.sloon"
     workspace_path = (tmp_path / workspace_name).resolve()
@@ -724,17 +717,18 @@ def test_interactive_apps_render_and_execute_external_node_in_selected_workspace
 
     rendered = []
 
-    def capture_render(app):
-        rendered.append(app._initial_snapshot.titles[1])
+    def run_headless(app):
+        async def exercise():
+            async with app.run_test(size=(220, 40)) as pilot:
+                assert app._control.select_node(1)
+                app._refresh_workspace()
+                rendered.append(app.query_one(_GraphCanvas)._snapshot.titles[1])
+                await pilot.press("enter")
 
-    def execute_selected(app):
-        assert app._control.select_node(1)
-        assert app._control.execute_selected()
+        asyncio.run(exercise())
 
-    monkeypatch.setattr(_VisualizationApp, "run", capture_render)
-    monkeypatch.setattr(ControlApp, "run", execute_selected)
-    assert sloon.main([*selected, "visualize"]) == 0
-    assert sloon.main([*selected, "control"]) == 0
+    monkeypatch.setattr(SloonApp, "run", run_headless)
+    assert sloon.main([*selected, "app"]) == 0
 
     assert rendered == [f"1 {workspace_path}"]
     storage = Storage.open(workspace_path)

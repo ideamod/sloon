@@ -15,10 +15,10 @@ from systems.nodes import Nodes, NodesError
 from systems.storage import Storage
 
 
-_COMMANDS = frozenset({
+_INTERACTIVE_COMMANDS = frozenset({"app", "control", "visualize"})
+_COMMANDS = _INTERACTIVE_COMMANDS | {
     "batch",
     "connect",
-    "control",
     "disconnect",
     "edges",
     "graph",
@@ -27,8 +27,7 @@ _COMMANDS = frozenset({
     "node",
     "outputs",
     "skill",
-    "visualize",
-})
+}
 
 
 def _is_named_workspace(path: Path) -> bool:
@@ -63,16 +62,16 @@ def _initialization_path(name: str) -> Path:
 def _normalized_argv(argv: list[str] | None) -> list[str]:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if not arguments:
-        return ["control"]
+        return ["app"]
     if arguments == ["--help"] or arguments == ["-h"]:
         return arguments
     if arguments[0] == "--workspace":
         if len(arguments) == 2:
-            return [*arguments, "control"]
+            return [*arguments, "app"]
         return arguments
     if arguments[0] not in _COMMANDS and not arguments[0].startswith("-"):
         if len(arguments) == 1:
-            return ["--workspace", arguments[0], "control"]
+            return ["--workspace", arguments[0], "app"]
     return arguments
 
 
@@ -156,7 +155,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="sloon",
         description="Work with explicitly selected named .sloon workspaces.",
         epilog=(
-            "Open Control with 'sloon WORKSPACE.sloon', or run 'sloon' from "
+            "Open the workspace with 'sloon WORKSPACE.sloon', or run 'sloon' from "
             "inside a named .sloon directory."
         ),
     )
@@ -208,8 +207,8 @@ def _parser() -> argparse.ArgumentParser:
     graph.add_argument("node_id", nargs="?", type=int)
     batch = commands.add_parser("batch")
     batch.add_argument("json", nargs="?", help="JSON array; stdin when omitted")
-    commands.add_parser("control")
-    commands.add_parser("visualize")
+    commands.add_parser("app", aliases=["control", "visualize"],
+                        help="open the interactive workspace")
     return parser
 
 
@@ -236,16 +235,10 @@ def _execute(arguments: argparse.Namespace) -> Any:
     storage = Storage.open(workspace)
     try:
         connection = storage.connection()
-        if arguments.command == "visualize":
-            connection.execute("PRAGMA query_only = ON")
         nodes = Nodes(connection)
-        if arguments.command in {"control", "visualize"}:
-            graph_ui = open_graph_ui(connection)
-            if arguments.command == "control":
-                from systems.control.app import main
-            else:
-                from systems.visualization.app import main
-            main(nodes, graph_ui, workspace.resolve())
+        if arguments.command in _INTERACTIVE_COMMANDS:
+            from systems.application.app import main
+            main(nodes, open_graph_ui(connection), workspace.resolve(), connection)
             return None
         if arguments.command == "node":
             action = arguments.node_command
@@ -304,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
     except (
         NodesError,
         OSError,
+        RuntimeError,
         ValueError,
         KeyError,
         json.JSONDecodeError,
@@ -313,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if arguments.command == "skill":
         print(result)
-    elif arguments.command not in {"control", "visualize"}:
+    elif arguments.command not in _INTERACTIVE_COMMANDS:
         print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     return 0
 

@@ -28,16 +28,17 @@ workers created before launch metadata was introduced.
 
 Managed interfaces
 ------------------
-The tmux workspace launcher registers its Control pane after creating the
-two-pane interface. An execution is managed only when the caller's actual
-pane is the registered Control pane in its original outer window on the
-same server. A session or window name, pane placement, or the presence of
+The tmux workspace launcher registers its single application pane. A
+directly opened application can also register its pane. An execution is
+managed only when the caller's actual pane is registered in its original
+outer window on the same server. A session or window name, pane placement, or the presence of
 ``TMUX`` alone is insufficient. A nested client and the programs it
-displays are outside that registered Control pane.
+displays are outside that registered application pane.
 
 On the first successful interactive execution in a managed interface,
-split Control vertically to create the Session pane below it.
-Visualization continues to occupy the full height on the left.
+create a detached full-height horizontal split on the right of the window.
+The unified application remains in its existing pane. A registered legacy
+Control pane retains its existing split behavior.
 The first request displays its worker whether created or already present.
 Later requests reuse the live Session pane and its viewer to display the
 requested window. A fresh request recreates a missing pane or viewer.
@@ -47,7 +48,7 @@ to its own temporary session grouped with ``sloon-sessions``. The group
 shares worker windows, while each viewer has an independent current
 window. Select the worker window within that temporary session. Creating
 or switching the Session pane preserves the outer client's session,
-window, and active pane. Keyboard focus stays in Control when the user
+window, and active pane. Keyboard focus stays in the application when the user
 executes a node there. Selection in the owner and other viewers stays
 independent. Clients sharing one outer window share its display and
 follow native tmux pane focus rules. Separate outer windows can view and
@@ -60,7 +61,7 @@ Keyboard and pane closure
 -------------------------
 Provide a documented outer navigation and Session close path that works
 while an application is reading input. Closing the active Session pane
-through this path returns focus to Control if it exists. Closing an
+through this path returns focus to the application in a standard workspace. Closing an
 inactive Session pane preserves the active pane. Raw tmux pane closure
 follows native focus behavior.
 
@@ -76,11 +77,11 @@ its workspace.
 
 Viewer lifetime and errors
 --------------------------
-Closing the Session pane removes its nested client and restores the
-two-pane layout. Closing the interface removes its nested client with it.
-Detaching an outer client leaves its workspace window and viewer intact
-while the window exists. A newly created interface starts with two panes,
-including when a previous interface for the workspace was closed.
+Closing the Session pane removes its nested client. Closing the workspace
+window also removes its nested client. Detaching an outer client leaves
+its workspace window and viewer intact while the window exists. A newly
+created workspace starts with one application pane, including when a
+previous interface for the workspace was closed.
 
 Destroy the temporary viewer session when its last client disappears.
 Use tmux's grouped-session lifetime behavior and keep the owner and
@@ -114,7 +115,7 @@ Use the same server validation, serialization, discovery, and owner
 recovery as execution. Report ambiguous ownership and preserve unverifiable
 resources. Close the verified embedded Session panes displaying the worker
 in every managed interface. Preserve unrelated workers, viewers, windows,
-panes, and workspaces, and leave keyboard focus in Control when invoked
+panes, and workspaces, and leave keyboard focus in the application when invoked
 there. The next execution for that identity launches a fresh worker.
 
 Report launch and presentation errors to the caller. A failed presentation
@@ -139,7 +140,7 @@ tmux sessions and windows untouched.
 
 Unmanaged execution
 -------------------
-Outside a registered Control pane, creating a worker returns without
+Outside a registered application or legacy Control pane, creating a worker returns without
 changing the caller's active session or window. If the worker already
 exists, switch the calling tmux client to the worker in ``sloon-sessions``,
 including when the pane is dead. A switch requires exactly one identifiable
@@ -154,24 +155,33 @@ after server termination or machine restart are outside the contract.
 """
 
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 
-def register_interface(control_pane: str) -> None:
+def register_interface(application_pane: str) -> None:
     """Register a managed interface from the tmux workspace launcher.
 
-    Resolve the exact Control pane ID on the launcher's tmux server after
-    both initial panes exist and before starting Control. Record its outer
-    window and Control pane identity in tmux. Registration is idempotent for
-    the same pane and window. A replacement can be registered after the
-    previous Control pane is gone from that window. Report an invalid or
+    Resolve the exact application pane ID on the caller's tmux server
+    and record its outer window and application pane identity in tmux.
+    Registration is idempotent for the same pane and window. A replacement
+    can be registered after the previous pane is gone from that window. Report an invalid or
     conflicting registration without creating a worker, viewer, or pane.
     The outer window owns the registration lifetime.
     """
     ...
 
 
-def open_workspace(name: str, visualize: Sequence[str], control: Sequence[str]) -> None:
+def application_interface() -> AbstractContextManager[None]:
+    """Register a directly opened application for the duration of its run.
+
+    Outside tmux this has no effect. Preserve an existing launcher-owned
+    registration. On exit remove only a registration made by this context.
+    """
+    ...
+
+
+def open_workspace(name: str, application: Sequence[str]) -> None:
     """Open or recover a tmux workspace for the uniquely identified outer client.
 
     This launcher entry point shares Sessions' socket validation and
@@ -181,8 +191,10 @@ def open_workspace(name: str, visualize: Sequence[str], control: Sequence[str]) 
     workspace window name. Record initialization progress in tmux.
 
     Reuse a ready workspace and preserve its layout and viewer. Complete
-    interrupted setup or restore missing or exited workspace panes using
-    verified layout metadata. Preserve unrelated panes, live processes,
+    interrupted setup or restore a missing or exited application pane using
+    verified layout metadata. Reuse an existing legacy workspace window
+    without replacing its panes. A new window for the same workspace uses
+    the unified application and can reattach the existing workers. Preserve unrelated panes, live processes,
     and worker windows during repair. Leave an ambiguous workspace intact
     and report the conflict. Switch only the validated outer client.
     """
@@ -216,20 +228,20 @@ immediate exits, normalized identity, concurrent first launch, removal and
 recreation, and client-attribution errors. Add tests on a private tmux
 socket with real clients and PTYs for these managed behaviors.
 
-- Register an existing Control pane without creating a worker or viewer.
+- Register an existing application pane without creating a worker or viewer.
   Reject invalid or conflicting registrations. An unregistered window
-  with a familiar name and the non-Control panes of a registered window
+  with a familiar name and the other panes of a registered window
   use unmanaged execution. Verify the same behavior outside tmux as before.
 - First execute with a new worker and with a worker created from an
-  unmanaged caller. Assert the right-side split, Visualization's full
+  unmanaged caller. Assert the right-side split, the Session pane's full
   height, the nested client attached to the grouped viewer, the displayed
-  worker, and focus remaining in Control. Assert that the outer client
+  worker, and focus remaining in the application. Assert that the outer client
   stays on its window. Test multiple clients viewing the same registered
   window.
 - Switch between two workers and back through the same viewer. Verify
   unchanged worker window ID, pane ID, PID, and PTY, and preserved shell
   state, scrollback, and unsaved state in a full-screen terminal application.
-  Verify that switching from Control leaves focus there. Manually focus
+  Verify that switching from the application leaves focus there. Manually focus
   Session using outer tmux navigation, send interactive input through an
   attached outer client, and verify terminal resize reaches the worker.
 - Use two managed windows on one server. Verify independent viewer
@@ -241,7 +253,7 @@ socket with real clients and PTYs for these managed behaviors.
   creation, attach, or window selection failure. Confirm a worker survives
   the error, incomplete viewer artifacts are removed, an existing usable
   display is preserved, and a later request succeeds.
-- Close the Session pane and verify the two-pane geometry, worker survival,
+- Close the Session pane and verify that the application pane remains, worker survival,
   and viewer cleanup. Recreate it by executing the same node again. Close
   the outer window with a live worker displayed, detach and reattach an
   intact interface, and create a fresh interface. Verify worker identity,

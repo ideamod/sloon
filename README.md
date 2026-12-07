@@ -39,19 +39,17 @@ Create a workspace:
 ./sloon init example
 ```
 
-Open the workspace in the graph visualization interface:
+Open the interactive workspace:
 
 ```sh
-./sloon --workspace example.sloon visualize
+./sloon example.sloon
 ```
 
-Open the control interface:
+The graph fills the application by default. Press Tab to show or hide the
+Control sidebar. Navigation, `:` commands, `/` search, and property editing
+work with the sidebar either open or closed.
 
-```sh
-./sloon --workspace example.sloon control
-```
-
-In Control, use `:h_weight` to edit the selected node's horizontal weight.
+Use `:h_weight` to edit the selected node's horizontal weight.
 Higher values take priority when choosing a Mind Map root. Ties favor nodes
 with no incoming connections in their component, then the smallest node ID.
 Enter `0` to clear the property. Use `:weight` for vertical ordering of
@@ -67,7 +65,7 @@ their layout independently and default to Mind Map.
 | Up Arrow / Down Arrow | Increase / decrease `weight` by 1 | Move the selected node one cell up / down |
 | `h` / `j` / `k` / `l` | Move selection left / down / up / right | Move selection left / down / up / right |
 
-The selected-node panel updates automatically as the selection or its
+When open, the selected-node panel updates as the selection or its
 properties change. Scroll the panel to read longer text.
 
 | Control command | Action |
@@ -82,20 +80,19 @@ the container.
 
 ### Interactive sessions in tmux
 
-Open a workspace through a `sloon-link-tmux` node to use the embedded
-Session pane. Executing a `cmd-session` or `ai-runner` node opens the pane
-below Control. Execute another interactive node to show its terminal.
-Keyboard focus stays in Control. The worker windows stay in `sloon-sessions`
-when you close the Session pane or the workspace.
+Run Sloon in tmux or open a workspace through a `sloon-link-tmux` node.
+Executing a `cmd-session` or `ai-runner` node opens a full-height Session
+pane to the right of the application. Executing another interactive node
+reuses that pane and displays its worker. Keyboard focus stays in Sloon.
+The workers stay in `sloon-sessions` when you close the Session pane or
+workspace window. Execute the node again to reattach. Use `:kill` to
+terminate the selected node's worker.
 
-- To focus Session from Control, use your outer tmux prefix followed by
-  Down Arrow. The default prefix is Ctrl+B.
-- From Session, move Up to Control. Open the tmux command prompt with
-  prefix then `:` and enter `kill-pane -t '{down-of}'` to close Session
-  with Control still focused. From another pane, use prefix then `q` to
-  identify the Session pane index and run `kill-pane -t .INDEX` from the
-  same workspace window. Targeting the active Session with the stock
-  prefix then `x` also closes it and uses tmux's normal focus fallback.
+- To focus Session from Sloon, use your outer tmux prefix followed by
+  Right Arrow. The default prefix is Ctrl+B. Use Left Arrow to return.
+- With Sloon focused, open the tmux command prompt with prefix then `:`
+  and enter `kill-pane -t '{right-of}'` to close Session. Targeting the
+  active Session with prefix then `x` uses tmux's normal focus fallback.
 - To send the outer prefix to the running application, use the outer
   `send-prefix` binding or enter `send-prefix` at the tmux command prompt.
   The nested client has its prefixes disabled and uses an empty key table.
@@ -105,9 +102,10 @@ introduced in [tmux 3.4](https://github.com/tmux/tmux/blob/3.4/CHANGES).
 It was verified on tmux 3.7b. Compatibility with older versions has not
 been verified. No global bindings or settings are added. Custom outer
 bindings still apply, and clients sharing a worker share its input and
-terminal sizing under tmux's configured policy. Workspace windows opened
-before this feature must be closed and reopened through `sloon-link-tmux`
-to gain a registered Session pane.
+terminal sizing under tmux's configured policy. Existing two-pane workspace
+windows are reopened as they are. When ready to switch to the unified layout,
+close that workspace window and reopen it through `sloon-link-tmux`.
+Its workers remain available.
 
 ## CLI and agent integration
 

@@ -27,7 +27,7 @@ class SloonLinkTmux:
         if not path.is_absolute() or path.suffix != ".sloon":
             raise ValueError("param must be an absolute .sloon path")
         prefix = (*SLOON_COMMAND, "--workspace", str(path.resolve(strict=True)))
-        sessions.open_workspace(raw, (*prefix, "visualize"), (*prefix, "control"))
+        sessions.open_workspace(raw, (*prefix, "app"))
 
 
 node_type = SloonLinkTmux()

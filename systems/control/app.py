@@ -77,6 +77,11 @@ class ControlApp(App[None]):
         self._search_query = ""
 
     def compose(self) -> ComposeResult:
+        yield from self.compose_details()
+        yield self.search_panel()
+        yield self.command_input()
+
+    def compose_details(self) -> ComposeResult:
         yield Static(
             "Ready",
             id="status",
@@ -89,9 +94,14 @@ class ControlApp(App[None]):
                 id="selected-node-info",
                 markup=False,
             )
-        with VerticalScroll(id="search-results-scroll", can_focus=False):
-            yield Static(id="search-results", markup=False)
-        yield Input(placeholder="node ID", id="node-command", disabled=True)
+    @staticmethod
+    def search_panel() -> VerticalScroll:
+        return VerticalScroll(Static(id="search-results", markup=False),
+                              id="search-results-scroll", can_focus=False)
+
+    @staticmethod
+    def command_input() -> Input:
+        return Input(placeholder="node ID", id="node-command", disabled=True)
 
     def on_mount(self) -> None:
         self._refresh_selected_node_info()
@@ -871,11 +881,15 @@ class ControlApp(App[None]):
             "Note unchanged",
         )
         if status.startswith(error_prefixes):
-            status_widget.add_class("status-error")
+            severity = "error"
         elif status.startswith(warning_prefixes):
-            status_widget.add_class("status-warning")
+            severity = "warning"
         else:
-            status_widget.add_class("status-success")
+            severity = "success"
+        status_widget.add_class(f"status-{severity}")
+        self._on_control_status(status, severity)
+
+    def _on_control_status(self, status: str, severity: str) -> None:
         self._refresh_selected_node_info()
 
     def _close_command(self) -> None:

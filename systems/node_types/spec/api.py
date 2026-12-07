@@ -312,14 +312,13 @@ the home directory, and require an absolute ``.sloon`` path that resolves to
 an existing path. Keep the trimmed parameter as the workspace window name.
 Switch the calling client to the existing window when reopening it.
 
-Pass the workspace name and Visualization and Control arguments to
-``systems.sessions.open_workspace()``. Open Visualization on the left and
-Control on the right, both at full height, with initial pane focus in
-Control. Register Control before starting it. Reopen a ready workspace
-without changing its layout or display. Recover a verified interrupted
-layout or a missing or exited workspace pane. Windows opened before
-interface registration keep unmanaged execution. Report a launch or
-client-attribution failure through normal node execution.
+Pass the workspace name and unified application arguments to
+``systems.sessions.open_workspace()``. A new workspace starts with one
+registered application pane. Reopen a ready workspace without changing
+its layout or display. Recover a verified interrupted launch or a missing
+or exited application pane. Existing legacy workspace windows can be
+reopened in place. Report a launch or client-attribution failure through
+normal node execution.
 
 The launcher supplies the workspace identity and commands. Sessions owns
 tmux layout, registration, the lazy Session split, nested clients, worker

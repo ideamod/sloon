@@ -1,6 +1,11 @@
 """Public API contract for graph controls.
 
 Terminal interaction contract:
+- The workspace application hosts Control's bindings and sidebar. The
+  sidebar starts hidden and Tab toggles it in normal navigation mode.
+  All bindings remain available while hidden. Command, search and
+  property input use transient controls independently of the sidebar.
+  Visibility changes never modify graph or Graph UI state.
 - The exact command ``:kill`` invokes Sessions termination for the selected
   node in the current workspace, independent of node type. When execution
   delegates through a Container, the current delegate's worker is the
@@ -51,7 +56,7 @@ Terminal interaction contract:
   navigation within the active graph. Any other non-blank query searches
   active graph titles by case-insensitive substring, including nodes hidden
   by collapse.
-  Search results temporarily replace selected-node information and show the
+  Search results appear in a transient panel and show the
   query, match count, title, node ID, type, and status. Duplicate titles remain
   separate results in Graph node order. Up and Down change the active result,
   Enter selects it through ``select_node``, and Escape cancels without changing
@@ -77,20 +82,17 @@ Terminal interaction contract:
   width, updates after terminal resize, and remains at least one cell wide in
   a narrow terminal. Do not render adjacent duplicate rules or add blank lines
   around them.
-- Refresh the panel immediately after Control operations that affect selection
-  or selected-node properties. A separate refresh trigger runs every 1000 ms
-  to reflect external property changes to the node identified by the current
-  Graph UI selection. Its read is limited to that selection ID and the
-  corresponding node. Do not read the entire graph, calculate its projection,
-  validate node visibility, or change selection during periodic refresh.
+- When visible, refresh the panel after relevant Control operations and
+  external workspace changes. Reading selected-node details is limited to
+  the Graph UI selection ID and the corresponding node. Do not validate
+  node visibility or change selection during the refresh.
   Selection and panel refreshes must not compute or display Agent Input.
   Preserve Unicode and multiline content. The layout must wrap and reflow at
   narrow widths and after terminal resize without fixed-width boxes.
 - With no selection, display ``No node selected``. For a selected node without
   an property set, display empty title, param, note, and tags, effective type
   ``void``, and status ``none``. Displaying the panel must not modify data.
-- The terminal interface does not support an ``:info`` command because selected
-  node information is always visible.
+- The terminal interface does not support an ``:info`` command because Tab opens the selected-node sidebar.
 - The exact command ``:note`` edits the selected node's note in Vim. Initialize
   a temporary UTF-8 file with the exact current note, suspend the terminal app,
   and run ``vim`` with that file. Always restore and refresh the app and remove

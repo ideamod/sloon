@@ -962,51 +962,69 @@ class _GraphCanvas(Widget):
         return [Strip(line, width) for line in Segment.split_lines(text.render(self.app.console))]
 
 
-class _VisualizationApp(App[None]):
-    CSS = """
-    Screen { overflow: hidden; background: transparent; }
-    #graph-viewport { width: 100%; height: 100%; overflow: auto; background: transparent; }
+class GraphViewport(ScrollableContainer, can_focus=False, can_focus_children=False):
+    DEFAULT_CSS = """
+    GraphViewport { width: 1fr; height: 100%; overflow: auto; }
     _GraphCanvas { padding: 0; margin: 0; background: transparent; }
     """
 
-    def __init__(self, snapshot: _Snapshot, poll_snapshot: Callable[[], _Snapshot], theme: Mapping[str, str] | None = None) -> None:
-        super().__init__()
-        self._initial_snapshot = snapshot
-        self._poll_snapshot = poll_snapshot
-        self._theme = _load_theme() if theme is None else theme
+    def __init__(
+        self,
+        snapshot: _Snapshot,
+        read_snapshot: Callable[[], _Snapshot],
+        theme: Mapping[str, str],
+    ) -> None:
+        self._canvas = _GraphCanvas(snapshot, theme)
+        super().__init__(self._canvas, id="graph-viewport")
+        self._read_snapshot = read_snapshot
+        self.background_color = theme["background-color"]
+        self.styles.background = self.background_color
+        self._canvas.styles.background = self.background_color
 
-    def compose(self) -> ComposeResult:
-        with ScrollableContainer(id="graph-viewport"):
-            yield _GraphCanvas(self._initial_snapshot, self._theme)
-
-    def on_mount(self) -> None:
-        background = self._theme["background-color"]
-        self.screen.styles.background = background
-        self.query_one("#graph-viewport", ScrollableContainer).styles.background = background
-        self.query_one(_GraphCanvas).styles.background = background
-        self.set_interval(0.1, self._poll)
+    def on_resize(self) -> None:
         self.call_after_refresh(self._scroll_selected)
 
-    def _poll(self) -> None:
-        canvas = self.query_one(_GraphCanvas)
-        snapshot = self._poll_snapshot()
-        if snapshot != canvas._snapshot:
-            canvas.update_snapshot(snapshot)
+    def refresh_graph(self) -> bool:
+        try:
+            snapshot = self._read_snapshot()
+        except Exception:
+            return False
+        if snapshot != self._canvas._snapshot:
+            self._canvas.update_snapshot(snapshot)
             self.call_after_refresh(self._scroll_selected)
+        return True
 
     def _scroll_selected(self) -> None:
-        canvas = self.query_one(_GraphCanvas)
-        selected = canvas._snapshot.selected_node
-        if selected is None:
+        snapshot = self._canvas._snapshot
+        if snapshot.selected_node is None:
             return
-        rect = canvas._snapshot.rectangles[selected]
-        canvas_bounds = canvas._snapshot.canvas
-        self.query_one("#graph-viewport", ScrollableContainer).scroll_to_region(
-            Region(rect.x - canvas_bounds.x, rect.y - canvas_bounds.y, rect.width, rect.height),
+        rect = snapshot.rectangles[snapshot.selected_node]
+        bounds = snapshot.canvas
+        self.scroll_to_region(
+            Region(rect.x - bounds.x, rect.y - bounds.y, rect.width, rect.height),
             animate=False,
             force=True,
             immediate=True,
         )
+
+
+class _VisualizationApp(App[None]):
+    CSS = "Screen { overflow: hidden; }"
+
+    def __init__(self, snapshot: _Snapshot, poll_snapshot: Callable[[], _Snapshot], theme: Mapping[str, str] | None = None) -> None:
+        super().__init__()
+        self._viewport = GraphViewport(snapshot, poll_snapshot, _load_theme() if theme is None else theme)
+
+    def compose(self) -> ComposeResult:
+        yield self._viewport
+
+    def on_mount(self) -> None:
+        self.screen.styles.background = self._viewport.background_color
+        self.set_interval(0.1, self._poll)
+        self.call_after_refresh(self._viewport._scroll_selected)
+
+    def _poll(self) -> None:
+        self._viewport.refresh_graph()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1063,8 +1081,11 @@ class _Visualization:
         self._snapshot = snapshot
         self._theme = theme
 
+    def create_viewport(self) -> GraphViewport:
+        return GraphViewport(self._snapshot, self._read_snapshot, self._theme)
+
     def run(self) -> None:
-        _VisualizationApp(self._snapshot, self._poll_snapshot, self._theme).run()
+        _VisualizationApp(self._snapshot, self._read_snapshot, self._theme).run()
 
     def _read_state(self) -> _ReadState:
         return _read_dependency_state(
@@ -1117,9 +1138,13 @@ class _Visualization:
         assert geometry is not None
         self._snapshot = _make_snapshot(state, logical_layout, geometry, previous)
 
+    def _read_snapshot(self) -> _Snapshot:
+        self._refresh(self._read_state(), allow_topology_change=True)
+        return self._snapshot
+
     def _poll_snapshot(self) -> _Snapshot:
         try:
-            self._refresh(self._read_state(), allow_topology_change=True)
+            return self._read_snapshot()
         except Exception:
             pass
         return self._snapshot

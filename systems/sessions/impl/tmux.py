@@ -1,7 +1,7 @@
 """Launch workers and display them on the caller's tmux server."""
 
 from collections.abc import Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import fcntl
 import hashlib
@@ -16,6 +16,7 @@ import uuid
 
 
 _SESSION = "sloon-sessions"
+_APPLICATION = "@sloon_application_pane"
 _CONTROL = "@sloon_control_pane"
 _VIEW = "@sloon_view"
 _VIEW_WINDOW = "@sloon_view_window"
@@ -142,22 +143,42 @@ class _Tmux:
         return clients[0]
 
 
-def _register(tmux: _Tmux, control: str) -> None:
-    window = tmux.pane_window(control) if re.fullmatch(r"%[0-9]+", control) else ""
+def _register(tmux: _Tmux, application: str) -> str:
+    window = tmux.pane_window(application) if re.fullmatch(r"%[0-9]+", application) else ""
     if not tmux.pane_window(tmux.pane) or not window:
         raise RuntimeError("Cannot register a missing tmux pane")
-    prior = tmux.option(window, _CONTROL)
-    if prior == control:
-        return
-    if prior and tmux.pane_window(prior) == window:
-        raise RuntimeError("This tmux window already has a registered Control pane")
-    tmux.set_window(window, _CONTROL, control)
+    prior = tmux.option(window, _APPLICATION)
+    if prior == application:
+        return ""
+    legacy = tmux.option(window, _CONTROL)
+    if any(pane and tmux.pane_window(pane) == window for pane in (prior, legacy)):
+        raise RuntimeError("This tmux window already has a registered Sloon interface")
+    tmux.set_window(window, _APPLICATION, application)
+    return window
 
 
-def register_interface(control_pane: str) -> None:
+def register_interface(application_pane: str) -> None:
     tmux = _Tmux()
     with tmux.serialized():
-        _register(tmux, control_pane)
+        _register(tmux, application_pane)
+
+
+@contextmanager
+def application_interface():
+    if not os.environ.get("TMUX"):
+        yield
+        return
+    tmux = _Tmux()
+    with tmux.serialized():
+        window = _register(tmux, tmux.pane)
+    try:
+        yield
+    finally:
+        if window:
+            # The server or window may have disappeared while the app was open.
+            with suppress(RuntimeError), tmux.serialized():
+                if tmux.option(window, _APPLICATION) == tmux.pane:
+                    tmux.run("set-option", "-wu", "-t", window, _APPLICATION)
 
 
 @dataclass(frozen=True)
@@ -426,12 +447,12 @@ def _configure_viewer(tmux: _Tmux, sid: str, outer: str) -> None:
     )
 
 
-def _present(tmux: _Tmux, window: str, worker: str) -> None:
+def _present(tmux: _Tmux, window: str, worker: str, role: str) -> None:
     version = re.match(r"(\d+)\.(\d+)", tmux.format(window, "#{version}"))
     if not version or tuple(map(int, version.groups())) < (3, 4):
         raise RuntimeError("Embedded Sloon sessions require tmux 3.4 or newer")
-    if tmux.pane_window(tmux.pane) != window or tmux.option(window, _CONTROL) != tmux.pane:
-        raise RuntimeError("The registered Control pane disappeared")
+    if tmux.pane_window(tmux.pane) != window or tmux.option(window, role) != tmux.pane:
+        raise RuntimeError("The registered Sloon interface pane disappeared")
 
     entries = _sessions(tmux)
     owner = next((entry for entry in entries if entry.name == _SESSION), None)
@@ -468,8 +489,9 @@ def _present(tmux: _Tmux, window: str, worker: str) -> None:
     try:
         _configure_viewer(tmux, session, window)
         tmux.run("select-window", "-t", f"{session}:{worker}")
+        split, size = ("-dfh", "35%") if role == _APPLICATION else ("-dv", "64%")
         pane = tmux.run(
-            "split-window", "-dv", "-l", "64%", "-t", tmux.pane, "-P", "-F", "#{pane_id}",
+            "split-window", split, "-l", size, "-t", tmux.pane, "-P", "-F", "#{pane_id}",
             *_viewer_command(tmux, session),
         )
         tmux.run("set-option", "-p", "-t", pane, "remain-on-exit", "off", optional=True)
@@ -500,11 +522,12 @@ def execute(workspace_path: Path, node_id: int, command: Sequence[str], cwd: Pat
         origin = tmux.pane_window(tmux.pane)
         if not origin:
             raise RuntimeError("Cannot find the calling tmux pane")
-        managed = tmux.option(origin, _CONTROL) == tmux.pane
+        role = next((role for role in (_APPLICATION, _CONTROL)
+                     if tmux.option(origin, role) == tmux.pane), None)
         _restore_owner(tmux, name)
         worker, created = _ensure_worker(tmux, name, command, cwd)
-        if managed:
-            _present(tmux, origin, worker)
+        if role:
+            _present(tmux, origin, worker, role)
         elif not created:
             client = tmux.calling_client(origin)
             tmux.run("switch-client", "-E", "-c", client, "-t", f"={_SESSION}:{worker}")
