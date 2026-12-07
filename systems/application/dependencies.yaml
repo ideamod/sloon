@@ -4,4 +4,5 @@ dependencies:
   - nodes
   - node_types
   - sessions
+  - storage
   - visualization

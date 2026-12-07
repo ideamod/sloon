@@ -5,7 +5,9 @@ Terminal interaction contract:
   sidebar starts hidden and Tab toggles it in normal navigation mode.
   All bindings remain available while hidden. Command, search and
   property input use transient controls independently of the sidebar.
-  Visibility changes never modify graph or Graph UI state.
+  Visibility changes never modify graph or Graph UI state. The application
+  reserves ``s`` in normal mode for the session switcher. Typing ``s`` in
+  a Control input continues to enter text.
 - The exact command ``:kill`` invokes Sessions termination for the selected
   node in the current workspace, independent of node type. When execution
   delegates through a Container, the current delegate's worker is the

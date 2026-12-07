@@ -88,6 +88,14 @@ The workers stay in `sloon-sessions` when you close the Session pane or
 workspace window. Execute the node again to reattach. Use `:kill` to
 terminate the selected node's worker.
 
+Press `s` in normal navigation to find existing workers across workspaces on
+the current tmux server. Type part of a node title, workspace name, or container
+path, then use Up or Down and Enter to display the worker. Escape closes the
+switcher. Both running and exited workers are available. For legacy workers
+whose workspace path is unknown, the switcher displays their stored workspace
+label and node ID. `:kill` still targets the selected graph node or its
+execution delegate.
+
 - To focus Session from Sloon, use your outer tmux prefix followed by
   Right Arrow. The default prefix is Ctrl+B. Use Left Arrow to return.
 - With Sloon focused, open the tmux command prompt with prefix then `:`

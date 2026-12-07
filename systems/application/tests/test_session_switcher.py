@@ -1,0 +1,160 @@
+"""The switcher reads metadata once and keeps graph operations isolated."""
+
+import asyncio
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from textual.widgets import Input, OptionList, Static
+
+from systems.application import app as application, session_switcher
+from systems.application.session_switcher import SessionSwitcher, resolve_entries
+from systems.graph_ui import open_graph_ui
+from systems.nodes import Nodes
+from systems.sessions import Worker
+from systems.storage import Storage
+
+
+def _worker(path: Path | None, node: int = 1, *, running: bool = True) -> Worker:
+    return Worker(path, path.name if path else "legacy-workspace", node, running,
+                  Path("/tmp/tmux"), "1", f"worker-{node}", "", f"@{node}", f"%{node}", str(node))
+
+
+def test_metadata_reads_current_nested_titles_and_falls_back_without_writes(tmp_path, monkeypatch):
+    path = tmp_path / "project.sloon"
+    with closing(Storage.initialize(path)) as storage:
+        nodes = Nodes(storage.connection())
+        top = nodes.create_node(type="container", title="Top")
+        nested = nodes.create_node(type="container", title="Nested", container_id=str(top))
+        first = nodes.create_node(title="First", container_id=str(nested))
+        second = nodes.create_node(title="Second", container_id=str(nested))
+        nodes.set(first, "title", "Current title")
+    broken = tmp_path / "unavailable.sloon"
+    with closing(Storage.initialize(broken)):
+        pass
+    db = path / "workspace.db"
+    unavailable = broken / "workspace.db"
+    before = db.read_bytes(), unavailable.read_bytes()
+    opened = Mock(wraps=Storage.open)
+    monkeypatch.setattr(Storage, "open", opened)
+
+    entries = resolve_entries([
+        _worker(path, first), _worker(path, second, running=False), _worker(path, 999),
+        _worker(tmp_path / "missing.sloon"), _worker(broken), _worker(None, 12),
+    ])
+
+    assert [(entry.title, entry.containers) for entry in entries] == [
+        ("Current title", ("Top", "Nested")), ("Second", ("Top", "Nested")), ("Node #999", ()),
+        ("Node #1", ()), ("Node #1", ()), ("Node #12", ()),
+    ]
+    assert entries[0].render().plain.startswith("● Current title")
+    assert entries[1].render().plain.startswith("○ Second")
+    assert entries[-1].worker.workspace_name == "legacy-workspace"
+    assert opened.call_count == 3
+    assert all(call.kwargs == {"read_only": True} for call in opened.call_args_list)
+    assert (db.read_bytes(), unavailable.read_bytes()) == before
+    assert not (tmp_path / "missing.sloon").exists()
+
+
+@pytest.mark.parametrize("sidebar_open", [False, True])
+def test_modal_search_navigation_and_attachment_preserve_graph_state(tmp_path, monkeypatch, sidebar_open):
+    workspace = tmp_path / "home.sloon"
+    other = tmp_path / "work.sloon"
+    with closing(Storage.initialize(workspace)) as storage, closing(Storage.initialize(other)) as foreign:
+        connection = storage.connection()
+        nodes = Nodes(connection)
+        graph_ui = open_graph_ui(connection)
+        container = nodes.create_node(type="container", title="Workspace container")
+        selected = nodes.create_node(title="Selected", container_id=str(container))
+        graph_ui.select_node(selected)
+        graph_ui.set_active_container_id(str(container))
+        foreign_nodes = Nodes(foreign.connection())
+        parent = foreign_nodes.create_node(type="container", title="External")
+        first = foreign_nodes.create_node(title="Alpha live", container_id=str(parent))
+        second = foreign_nodes.create_node(title="Beta exited", container_id=str(parent))
+        workers = (_worker(other, first), _worker(other, second, running=False))
+        discovery = Mock(return_value=workers)
+        metadata = Mock(wraps=resolve_entries)
+        attach = Mock()
+        monkeypatch.setattr(application, "list_workers", discovery)
+        monkeypatch.setattr(application, "resolve_entries", metadata)
+        monkeypatch.setattr(session_switcher, "attach_worker", attach)
+        app = application.SloonApp(nodes, graph_ui, workspace, connection)
+        before = (workspace / "workspace.db").read_bytes()
+        foreign_before = (other / "workspace.db").read_bytes()
+
+        async def exercise():
+            async with app.run_test() as pilot:
+                sidebar = app.query_one("#control-sidebar")
+                if sidebar_open:
+                    await pilot.press("tab")
+                assert sidebar.display == sidebar_open
+                await pilot.press("t", "s")
+                assert app.query_one("#node-command", Input).value == "Selecteds"
+                await pilot.press("escape")
+                discovery.assert_not_called()
+
+                await pilot.press("s")
+                assert isinstance(app.screen, SessionSwitcher)
+                options = app.screen.query_one(OptionList)
+                assert options.option_count == 2
+                assert options.highlighted == 0
+                await pilot.press("down")
+                assert options.highlighted == 1
+                await pilot.press("up")
+                assert options.highlighted == 0
+                await pilot.press(*"beta", "space", *"external", "space", *"WORK")
+                assert options.option_count == 1
+                assert "Beta exited" in options.highlighted_option.prompt.plain
+                await pilot.press("enter")
+                attach.assert_called_once_with(workers[1])
+                assert not app.screen.is_modal
+                assert app.screen.focused is None
+                assert sidebar.display == sidebar_open
+                discovery.assert_called_once_with(known_workspaces=(workspace,))
+                metadata.assert_called_once_with(workers)
+
+        asyncio.run(exercise())
+        assert graph_ui.get_selected_node() == selected
+        assert graph_ui.get_active_container_id() == str(container)
+        assert (workspace / "workspace.db").read_bytes() == before
+        assert (other / "workspace.db").read_bytes() == foreign_before
+
+
+def test_empty_no_matches_and_attachment_failure_keep_modal_safe(tmp_path, monkeypatch):
+    workspace = tmp_path / "home.sloon"
+    with closing(Storage.initialize(workspace)) as storage:
+        conn = storage.connection()
+        nodes = Nodes(conn)
+        app = application.SloonApp(nodes, open_graph_ui(conn), workspace, conn)
+        discovery = Mock(side_effect=[(), (_worker(None),)])
+        attach = Mock(side_effect=RuntimeError("Worker disappeared"))
+        monkeypatch.setattr(application, "list_workers", discovery)
+        monkeypatch.setattr(session_switcher, "attach_worker", attach)
+
+        async def exercise():
+            async with app.run_test() as pilot:
+                await pilot.press("s")
+                message = app.screen.query_one("#session-message", Static)
+                assert message.content == "No Sloon sessions"
+                await pilot.press("enter", "escape")
+                assert not app.screen.is_modal
+                attach.assert_not_called()
+
+                await pilot.press("s", *"unmatched")
+                assert isinstance(app.screen, SessionSwitcher)
+                message = app.screen.query_one("#session-message", Static)
+                assert message.content == "No matching sessions"
+                await pilot.press("enter")
+                attach.assert_not_called()
+                app.screen.query_one(Input).value = ""
+                await pilot.pause()
+                await pilot.press("enter")
+                assert message.content == "Worker disappeared"
+                assert app.screen.is_modal
+                await pilot.press("escape")
+                assert not app.screen.is_modal
+                assert discovery.call_count == 2
+
+        asyncio.run(exercise())

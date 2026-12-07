@@ -39,7 +39,7 @@ class Storage:
             raise
 
     @classmethod
-    def open(cls, path: Path) -> "Storage":
+    def open(cls, path: Path, *, read_only: bool = False) -> "Storage":
         workspace = _path(path)
         if not workspace.exists():
             raise FileNotFoundError(f"storage directory does not exist: {workspace}")
@@ -53,7 +53,11 @@ class Storage:
                 raise sqlite3.DatabaseError(
                     f"workspace database is not valid SQLite: {database}"
                 )
-        connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=rw", uri=True)
+        mode = "ro" if read_only else "rw"
+        connection = sqlite3.connect(
+            f"{database.resolve().as_uri()}?mode={mode}", uri=True,
+            timeout=0.1 if read_only else 5.0,
+        )
         try:
             connection.execute("PRAGMA foreign_keys = ON")
             _validate_connection(connection)

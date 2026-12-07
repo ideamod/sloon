@@ -13,7 +13,9 @@ overwrites existing content. Parent directories must already exist.
 file. Missing paths raise ``FileNotFoundError``; a non-directory workspace or
 non-file database raises ``NotADirectoryError`` or ``FileNotFoundError``;
 invalid SQLite content raises ``sqlite3.DatabaseError``. It never initializes
-or repairs storage implicitly.
+or repairs storage implicitly. With ``read_only=True``, open a SQLite
+read-only connection with a short busy timeout for metadata lookups.
+The caller can read an existing schema without initializing it.
 
 The returned Storage owns one connection. Repeated ``connection()`` calls
 return that same connection with SQLite foreign-key enforcement enabled.
@@ -33,7 +35,7 @@ class Storage:
     def initialize(cls, path: Path) -> "Storage": ...
 
     @classmethod
-    def open(cls, path: Path) -> "Storage": ...
+    def open(cls, path: Path, *, read_only: bool = False) -> "Storage": ...
 
     def connection(self) -> sqlite3.Connection: ...
 

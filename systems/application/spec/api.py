@@ -14,6 +14,29 @@ Command and property inputs occupy a temporary bottom row. Title search
 also shows its results there. Inputs retain existing editing, search,
 submission, cancellation, clipboard, and external-editor behavior.
 
+Press ``s`` in normal navigation mode to open a modal session switcher
+with either sidebar state. Take one read-only inventory of workers on the
+current tmux server. Resolve each actual worker node's title and container
+ancestry from its own workspace using read-only storage. Use the best
+available workspace and node identity when metadata is missing, invalid,
+or inaccessible. Reuse workspace connections and ancestor reads within
+the inventory. Do not change workspace databases to retrieve metadata.
+
+Show the workspace name, node title, optional root-to-leaf container path,
+and running or exited state. Use a green filled circle for running and a
+muted hollow circle for exited. Case-insensitively filter by title,
+workspace, and container path using the in-memory inventory. Up and Down
+move the selection, Enter opens the selected worker, and Escape dismisses
+the modal. Distinguish an empty inventory from a filter with no results.
+The modal owns its input, including keys normally bound to graph actions.
+
+Open the existing worker in the current window's Session pane through
+Sessions and dismiss the modal on success. Report an attachment failure
+in the modal. Preserve keyboard focus in Sloon, current workspace, active
+container, graph selection, and sidebar visibility. Collect fresh session
+information only on opening the modal. No worker discovery runs in the
+normal graph view.
+
 Local changes refresh the mounted graph in the same event-loop turn. At
 100 ms intervals, check SQLite's connection change counters and refresh
 after an external commit. On an unchanged database, skip graph projection,

@@ -12,12 +12,17 @@ from systems.control.app import ControlApp
 from systems.graph_ui.spec.api import GraphUIAPI
 from systems.nodes import Nodes
 from systems.node_types import resolve_node_type
-from systems.sessions import application_interface
+from systems.sessions import application_interface, list_workers
 from systems.visualization import open_visualization
+
+from .session_switcher import SessionSwitcher, resolve_entries
 
 
 class SloonApp(ControlApp):
-    BINDINGS = [Binding("tab", "toggle_sidebar", "Toggle sidebar", show=False, priority=True)]
+    BINDINGS = [
+        Binding("tab", "toggle_sidebar", "Toggle sidebar", show=False, priority=True),
+        Binding("s", "switch_session", "Switch session", show=False),
+    ]
 
     CSS = ControlApp.CSS + """
     Screen { overflow: hidden; }
@@ -38,6 +43,7 @@ class SloonApp(ControlApp):
     ) -> None:
         super().__init__(open_control(nodes, graph_ui, resolve_node_type, workspace_path=workspace_path))
         self._connection = connection
+        self._workspace_path = workspace_path
         self._revision = self._read_revision()
         self._graph = open_visualization(
             nodes, graph_ui, resolve_node_type, workspace_path=workspace_path,
@@ -59,7 +65,9 @@ class SloonApp(ControlApp):
         self.call_after_refresh(self._refresh_selected_node_info)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "toggle_sidebar":
+        if self.screen.is_modal:
+            return False
+        if action in {"toggle_sidebar", "switch_session"}:
             return self._input_mode is None
         return super().check_action(action, parameters)
 
@@ -69,10 +77,25 @@ class SloonApp(ControlApp):
         if sidebar.display:
             self.call_after_refresh(self._refresh_selected_node_info)
 
+    def action_switch_session(self) -> None:
+        try:
+            workers = list_workers(known_workspaces=(self._workspace_path,))
+        except (OSError, RuntimeError) as error:
+            switcher = SessionSwitcher((), f"Could not list sessions: {error}")
+        else:
+            switcher = SessionSwitcher(resolve_entries(workers))
+        self.push_screen(switcher, self._session_switcher_closed)
+
+    def _session_switcher_closed(self, _result: None) -> None:
+        self._refresh_workspace()
+        self.call_after_refresh(self._refresh_selected_node_info)
+
     def _show_search_panel(self) -> None:
         self.query_one("#search-results-scroll").display = True
 
     def _refresh_selected_node_info(self, *, width: int | None = None) -> None:
+        if self.screen.is_modal:
+            return
         sidebar = self.query_one("#control-sidebar", Vertical)
         if sidebar.display:
             super()._refresh_selected_node_info(width=sidebar.size.width)
@@ -82,6 +105,8 @@ class SloonApp(ControlApp):
         return external, self._connection.total_changes
 
     def _refresh_workspace(self) -> None:
+        if self.screen.is_modal:
+            return
         try:
             revision = self._read_revision()
         except sqlite3.OperationalError:

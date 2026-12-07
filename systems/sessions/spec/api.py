@@ -26,6 +26,32 @@ incomplete launch. Retry launch only when tmux confirms the pane never
 started a command. Preserve an existing live or exited worker, including
 workers created before launch metadata was introduced.
 
+Global discovery and existing-worker attachment
+------------------------------------------------
+On the caller's tmux server, discover verified Sloon worker windows in
+batches, including running and exited workers and workers with surviving
+verified links after owner loss. Count each worker once regardless of
+viewer links. Exclude an incomplete bootstrap, conflicting ownership,
+viewer panes, interface panes, and unrelated resources. Discovery is
+read-only and never repairs ownership or attaches a viewer. With no tmux
+environment the inventory is empty.
+
+Record the normalized absolute workspace path in tmux when creating a
+worker or reusing an existing worker through normal execution. The path
+does not participate in attachment and must match the existing identity
+digest before it can be used. For workers with only a legacy hashed
+identity, use a matching known workspace path when available. Otherwise
+return the stored workspace label and node ID. Sessions never reads the
+workspace database.
+
+Selecting an inventory entry revalidates the server and exact worker
+window, pane and launch identity. A worker that exits in the meantime is
+still attachable if its retained pane is the same. A missing, replaced,
+or unverifiable worker raises an error. For an existing worker, recover
+the verified owner as necessary and use the registered interface's
+normal Session presentation. This path never launches or restarts a
+worker or evaluates a node. It preserves outer pane focus.
+
 Managed interfaces
 ------------------
 The tmux workspace launcher registers its single application pane. A
@@ -150,12 +176,13 @@ window according to normal tmux behavior. Operation outside tmux is
 unsupported. Unmanaged execution does not create an embedded viewer.
 
 Sessions uses tmux, its host's POSIX shell, and the Python standard
-library. Completion notifications, enumeration, scheduling, and recovery
+library. Completion notifications, scheduling, and recovery
 after server termination or machine restart are outside the contract.
 """
 
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -198,6 +225,33 @@ def open_workspace(name: str, application: Sequence[str]) -> None:
     and worker windows during repair. Leave an ambiguous workspace intact
     and report the conflict. Switch only the validated outer client.
     """
+    ...
+
+
+@dataclass(frozen=True)
+class Worker:
+    """An inventory entry with tested presentation state and an attachment token."""
+
+    workspace_path: Path | None
+    workspace_name: str
+    node_id: int
+    running: bool
+    _server_socket: Path = field(repr=False)
+    _server_pid: str = field(repr=False)
+    _identity: str = field(repr=False)
+    _attempt: str = field(repr=False)
+    _window_id: str = field(repr=False)
+    _pane_id: str = field(repr=False)
+    _pane_pid: str = field(repr=False)
+
+
+def list_workers(*, known_workspaces: Sequence[Path] = ()) -> tuple[Worker, ...]:
+    """Return a read-only inventory usable on the caller's tmux server."""
+    ...
+
+
+def attach_worker(worker: Worker) -> None:
+    """Present the exact existing worker in the registered calling interface."""
     ...
 
 
