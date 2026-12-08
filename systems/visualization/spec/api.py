@@ -30,12 +30,26 @@ class GraphViewport(ScrollableContainer):
         """Return the configured canvas background."""
         ...
 
-    def refresh_graph(self) -> bool:
+    @property
+    def scroll_position(self) -> tuple[float, float]:
+        """Return the scroll origin, including a saved origin clipped by the viewport."""
+        ...
+
+    def restore_scroll_position(self, position: tuple[float, float]) -> None:
+        """Restore the given origin after layout, constrained to scroll bounds.
+
+        Retain a clipped origin until the viewport is scrolled elsewhere.
+        """
+        ...
+
+    def refresh_graph(self, *, reveal_selection: bool = True) -> bool:
         """Read current dependencies and display a new snapshot when changed.
 
         Return false and keep the last valid snapshot if a refresh fails.
         The host decides when updates are needed. Resizing the widget only
-        changes the visible region of the existing snapshot.
+        changes the visible region of the existing snapshot. When
+        ``reveal_selection`` is false, refreshing preserves the scroll origin
+        within the new canvas bounds.
         """
         ...
 
@@ -84,8 +98,19 @@ class VisualizationAPI(Protocol):
     thread-safe refresh is not part of this contract.
     """
 
-    def create_viewport(self) -> GraphViewport:
-        """Create a viewport initialized with the current snapshot."""
+    def create_viewport(
+        self, *, viewport: GraphViewport | None = None,
+        scroll_position: tuple[float, float] | None = None,
+        reveal_on_resize: bool = True,
+    ) -> GraphViewport:
+        """Show the current snapshot in a new or already mounted viewport.
+
+        Reusing a viewport replaces its snapshot and future refresh source.
+        Restore the given scroll position after layout, constrained to the
+        new bounds. With no saved origin, start at the canvas origin and
+        reveal the selection. Disable ``reveal_on_resize`` to keep the current
+        origin on resize where the bounds allow it.
+        """
         ...
 
     def run(self) -> None:

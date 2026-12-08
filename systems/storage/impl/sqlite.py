@@ -84,3 +84,15 @@ def _validate_connection(connection: sqlite3.Connection) -> None:
     foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()
     if foreign_keys is None or foreign_keys[0] != 1:
         raise sqlite3.DatabaseError("SQLite foreign-key enforcement is unavailable")
+
+
+def workspace_path(explicit: Path | None) -> Path:
+    path = Path.cwd() if explicit is None else explicit
+    if path.name.endswith(".sloon") and not path.name.startswith("."):
+        return path
+    if explicit is not None:
+        raise ValueError("workspace path must name a non-hidden .sloon directory")
+    raise ValueError(
+        "no workspace selected; use --workspace PATH.sloon or run from inside "
+        "a named .sloon directory"
+    )

@@ -12,7 +12,7 @@ from typing import Any
 from sloon_skills import render_skill
 from systems.graph_ui import open_graph_ui
 from systems.nodes import Nodes, NodesError
-from systems.storage import Storage
+from systems.storage import Storage, workspace_path
 
 
 _INTERACTIVE_COMMANDS = frozenset({"app", "control", "visualize"})
@@ -28,24 +28,6 @@ _COMMANDS = _INTERACTIVE_COMMANDS | {
     "outputs",
     "skill",
 }
-
-
-def _is_named_workspace(path: Path) -> bool:
-    return path.name.endswith(".sloon") and not path.name.startswith(".")
-
-
-def _workspace_path(explicit: Path | None) -> Path:
-    if explicit is not None:
-        if not _is_named_workspace(explicit):
-            raise ValueError("workspace path must name a non-hidden .sloon directory")
-        return explicit
-    current = Path.cwd()
-    if _is_named_workspace(current):
-        return current
-    raise ValueError(
-        "no workspace selected; use --workspace PATH.sloon or run from inside "
-        "a named .sloon directory"
-    )
 
 
 def _initialization_path(name: str) -> Path:
@@ -231,7 +213,7 @@ def _execute(arguments: argparse.Namespace) -> Any:
         finally:
             storage.close()
 
-    workspace = _workspace_path(arguments.workspace)
+    workspace = workspace_path(arguments.workspace)
     storage = Storage.open(workspace)
     try:
         connection = storage.connection()

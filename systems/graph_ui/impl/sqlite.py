@@ -211,3 +211,31 @@ def open_graph_ui(connection: sqlite3.Connection) -> GraphUIAPI:
     if not transaction_was_active:
         connection.commit()
     return _GraphUI(connection)
+
+
+class _GraphView(_GraphUI):
+    def __init__(
+        self, connection: sqlite3.Connection, active_container_id: str, selected_node: int | None,
+    ) -> None:
+        super().__init__(connection)
+        self.set_active_container_id(active_container_id)
+        self.select_node(selected_node)
+
+    def get_selected_node(self) -> int | None:
+        return self._selected_node
+
+    def select_node(self, node_id: int | None) -> None:
+        self._selected_node = node_id
+
+    def get_active_container_id(self) -> str:
+        return self._active_container_id
+
+    def set_active_container_id(self, container_id: str) -> None:
+        _encode_container_id(container_id)
+        self._active_container_id = container_id
+
+
+def open_graph_view(
+    connection: sqlite3.Connection, *, active_container_id: str, selected_node: int | None,
+) -> GraphUIAPI:
+    return _GraphView(connection, active_container_id, selected_node)

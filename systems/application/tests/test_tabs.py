@@ -1,0 +1,249 @@
+"""Tab navigation through the composed Textual application."""
+
+import asyncio
+from contextlib import closing
+import sqlite3
+
+import pytest
+from textual.widgets import Input, Static
+
+from systems.application.app import SloonApp
+from systems.application.session_switcher import SessionSwitcher
+from systems.graph_ui import open_graph_ui
+from systems.nodes import Nodes
+from systems.storage import Storage
+from systems.visualization import GraphViewport
+from systems.visualization.impl import visualization
+
+
+async def command(pilot, value):
+    await pilot.press("colon")
+    field = pilot.app.query_one("#node-command", Input)
+    field.value = value
+    await pilot.press("enter")
+
+
+def tab_labels(app):
+    return app.query_one("#tab-labels", Static).content
+
+
+def test_independent_container_selection_scroll_and_sidebar(tmp_path):
+    path = tmp_path / "home.sloon"
+    with closing(Storage.initialize(path)) as storage:
+        connection = storage.connection()
+        nodes = Nodes(connection)
+        graph_ui = open_graph_ui(connection)
+        group = nodes.create_node(type="container", title="Group", free_x="0", free_y="0")
+        member = nodes.create_node(title="Member", container_id=str(group))
+        far = nodes.create_node(title="Far", free_x="15", free_y="22")
+        graph_ui.set_container_layout("", "free")
+        graph_ui.select_node(group)
+        app = SloonApp(nodes, graph_ui, path, connection)
+
+        async def exercise():
+            async with app.run_test(size=(72, 20)) as pilot:
+                viewport = app.query_one(GraphViewport)
+                sidebar = app.query_one("#control-sidebar")
+                details = app.query_one("#selected-node-info", Static)
+                await pilot.pause()
+                viewport.scroll_to(25, 16, animate=False, immediate=True)
+                await pilot.pause()
+                assert viewport.scroll_position == (25, 16)
+                await command(pilot, "tabnew")
+                assert len(app.query(GraphViewport)) == 1
+                assert tab_labels(app).plain.strip() == "1 home.sloon  2 home.sloon"
+                assert str(tab_labels(app).spans[0].style) == "reverse bold"
+                assert tab_labels(app).spans[0].start == tab_labels(app).plain.index(" 2 home.sloon")
+                assert (viewport.scroll_x, viewport.scroll_y) == (25, 16)
+                assert app._tabs[0].workspace is app._tabs[1].workspace
+                assert app._active_tab.navigation == ("", group)
+
+                await pilot.press("tab", "g", "l")
+                assert sidebar.display
+                assert app._active_tab.navigation == (str(group), member)
+                assert "2 home.sloon / Group" in tab_labels(app).plain
+                assert f"SELECTED NODE  #{member}" in details.content.plain
+
+                await pilot.press("1")
+                assert app._active_tab.navigation == ("", group)
+                assert (viewport.scroll_x, viewport.scroll_y) == (25, 16)
+                assert sidebar.display
+                assert f"SELECTED NODE  #{group}" in details.content.plain
+                wide_origin = viewport.max_scroll_x
+                viewport.scroll_to(wide_origin, 16, animate=False, immediate=True)
+                await pilot.press("tab")
+                assert not sidebar.display
+                assert viewport.scroll_x < wide_origin
+                assert viewport.scroll_position == (wide_origin, 16)
+                await pilot.press("tab")
+                assert viewport.scroll_x == wide_origin
+                await pilot.press("tab", "2")
+                assert app._active_tab.navigation == (str(group), member)
+                assert not sidebar.display
+                await pilot.press("tab")
+                assert f"SELECTED NODE  #{member}" in details.content.plain
+
+                await pilot.press("1", "slash", *str(far), "enter")
+                assert app._active_tab.navigation == ("", far)
+                await command(pilot, "tabclose")
+                assert app._active_tab.navigation == (str(group), member)
+                assert tab_labels(app).plain.strip() == "1 home.sloon / Group"
+                await command(pilot, "tabclose")
+                assert len(app._tabs) == 1
+                assert app._active_tab.navigation == (str(group), member)
+                assert graph_ui.get_selected_node() == group
+                assert graph_ui.get_active_container_id() == ""
+
+        asyncio.run(exercise())
+
+
+def test_workspace_paths_limit_close_and_keyboard_modes(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    home_path = tmp_path / "home.sloon"
+    other_path = tmp_path / "other workspace.sloon"
+    with closing(Storage.initialize(home_path)) as home, closing(Storage.initialize(other_path)) as other:
+        connection = home.connection()
+        nodes = Nodes(connection)
+        graph_ui = open_graph_ui(connection)
+        graph_ui.select_node(nodes.create_node(title="Home"))
+        other_nodes = Nodes(other.connection())
+        other_group = other_nodes.create_node(type="container", title="Remote group")
+        other_node = other_nodes.create_node(title="Other", container_id=str(other_group))
+        other_ui = open_graph_ui(other.connection())
+        other_ui.set_active_container_id(str(other_group))
+        other_ui.select_node(other_node)
+        invalid_path = tmp_path / "invalid.sloon"
+        invalid_path.mkdir()
+        (invalid_path / "workspace.db").write_text("invalid SQLite file")
+        app = SloonApp(nodes, graph_ui, home_path, connection)
+        monkeypatch.setattr("systems.application.session_switcher.list_workers", lambda **_: ())
+
+        async def exercise():
+            async with app.run_test(size=(42, 16)) as pilot:
+                await pilot.press("1", "9", "0")
+                assert app._active_index == 0
+                for invalid in ("missing.sloon", ".hidden.sloon", "plain", "invalid.sloon"):
+                    await command(pilot, f"tabnew {invalid}")
+                    assert len(app._tabs) == 1
+                    assert app._active_tab.workspace.path == home_path
+                    status = app.query_one("#status", Static)
+                    assert "Could not open tab" in status.content
+                    assert status.has_class("status-error")
+
+                await command(pilot, "tabnew other workspace.sloon")
+                assert app._active_tab.workspace.path == other_path
+                assert "Other" in app._graph._canvas.render().plain
+                other_connection = app._active_tab.workspace.connection
+                await pilot.press("t", "2", "1")
+                assert app.query_one("#node-command", Input).value == "Other21"
+                await pilot.press("enter")
+                assert other_nodes.get(other_node, "title") == "Other21"
+                assert nodes.get(1, "title") == "Home"
+
+                await pilot.press("colon", "1", "2")
+                assert app.query_one("#node-command", Input).value == "12"
+                assert app._active_index == 1
+                await pilot.press("escape", "slash", str(other_node))
+                assert app.query_one("#node-command", Input).value == str(other_node)
+                await pilot.press("enter")
+                assert app._active_index == 1
+                await pilot.press("s", "1")
+                assert isinstance(app.screen, SessionSwitcher)
+                assert app._active_index == 1
+                await pilot.press("slash", "1", "2")
+                assert app.screen.query_one(Input).value == "12"
+                await pilot.press("escape", "escape")
+                assert app._active_index == 1
+
+                await pilot.press("1")
+                other_nodes.set(other_group, "title", "Renamed remote group")
+                await pilot.pause(0.25)
+                assert "Renamed remote group" in tab_labels(app).plain
+                assert "Home" in app._graph._canvas.render().plain
+                await pilot.press("2")
+
+                await command(pilot, "tabclose")
+                assert app._active_index == 0
+                with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                    other_connection.execute("SELECT 1")
+                for _ in range(8):
+                    await command(pilot, "tabnew")
+                assert len(app._tabs) == 9
+                assert app._active_index == 8
+                assert app.query_one("#tab-bar").scroll_x > 0
+                await command(pilot, "tabnew")
+                assert len(app._tabs) == 9
+                assert "Cannot open more than 9 tabs" in app.query_one("#status", Static).content
+                await pilot.press("1")
+                assert app.query_one("#tab-bar").scroll_x == 0
+                await command(pilot, "tabclose")
+                assert len(app._tabs) == 8
+                assert app._active_index == 0
+                assert "9 home.sloon" not in tab_labels(app).plain
+
+        asyncio.run(exercise())
+
+
+def test_shared_and_external_changes_refresh_only_the_active_view(tmp_path, monkeypatch):
+    path = tmp_path / "shared.sloon"
+    with closing(Storage.initialize(path)) as storage, closing(Storage.open(path)) as external:
+        connection = storage.connection()
+        nodes = Nodes(connection)
+        graph_ui = open_graph_ui(connection)
+        group = nodes.create_node(type="container", title="Folder")
+        first = nodes.create_node(title="First", container_id=str(group))
+        second = nodes.create_node(title="Second", container_id=str(group))
+        nodes.connect(first, second)
+        graph_ui.set_active_container_id(str(group))
+        graph_ui.select_node(first)
+        app = SloonApp(nodes, graph_ui, path, connection)
+        external_nodes = Nodes(external.connection())
+        external_ui = open_graph_ui(external.connection())
+
+        async def exercise():
+            async with app.run_test() as pilot:
+                await command(pilot, "tabnew")
+                await pilot.press("l", "t", "3", "enter")
+                assert nodes.get(second, "title") == "Second3"
+                await command(pilot, "w22")
+                await pilot.press("1", "tab")
+                assert app._active_tab.navigation == (str(group), first)
+                assert "Second3" in app._graph._canvas.render().plain
+                assert app._graph._canvas._snapshot.node_width == 22
+
+                reads = []
+                original = visualization._read_dependency_state
+
+                def record(nodes, graph_ui, *args):
+                    reads.append(graph_ui)
+                    return original(nodes, graph_ui, *args)
+
+                monkeypatch.setattr(visualization, "_read_dependency_state", record)
+                await pilot.press("1", "9")
+                await pilot.pause(0.25)
+                assert not reads
+
+                with external_nodes.transaction():
+                    external_nodes.set(group, "title", "Renamed")
+                    external_nodes.set(first, "title", "Changed externally")
+                    external_nodes.delete_property(second, "container_id")
+                    third = external_nodes.create_node(title="New member", container_id=str(group))
+                    external_nodes.disconnect(first, second)
+                    external_nodes.connect(first, third)
+                    external_ui.set_node_height(2)
+                await pilot.pause(0.25)
+                assert reads == [app._tabs[0].graph_ui]
+                assert tab_labels(app).plain.count("/ Renamed") == 2
+                snapshot = app._graph._canvas._snapshot
+                assert set(snapshot.nodes) == {first, third}
+                assert snapshot.edges == ((first, third),)
+                assert snapshot.node_height == 2
+                assert "Changed externally" in app.query_one("#selected-node-info", Static).content.plain
+
+                await pilot.press("2")
+                assert set(app._graph._canvas._snapshot.nodes) == {first, third}
+                assert app._active_tab.navigation == (str(group), second)
+                assert app._graph._canvas._snapshot.selected_node is None
+                assert reads == [app._tabs[0].graph_ui, app._tabs[1].graph_ui]
+
+        asyncio.run(exercise())

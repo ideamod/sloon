@@ -3,6 +3,8 @@
 Terminal interaction contract:
 - The workspace application hosts Control's bindings and sidebar. The
   sidebar starts hidden and Tab toggles it in normal navigation mode.
+  Sidebar visibility is shared across tabs. The application handles tab
+  commands and reserves 1 through 9 for switching tabs in normal mode.
   All bindings remain available while hidden. Command, search and
   property input use transient controls independently of the sidebar.
   Visibility changes never modify graph or Graph UI state. The application
@@ -219,7 +221,7 @@ class ControlAPI(Protocol):
         """Enter the selected visible container, clear selection, and return True.
 
         A container is a node whose type property is exactly "container".
-        Persist its decimal node ID as the active container ID. Empty
+        Store its decimal node ID in the supplied Graph UI view. Empty
         containers are enterable. Return False with no changes when the
         selected node is absent, hidden, or has any other type.
         """
@@ -229,9 +231,9 @@ class ControlAPI(Protocol):
         """Leave the active container and return True.
 
         Read the container's immediate parent from its container_id property,
-        defaulting to root. Persist that active ID and reveal and select the
-        exited container in the parent graph. An invalid persisted active ID
-        or ancestry is recovered by persisting root and clearing selection.
+        defaulting to root. Store that active ID in Graph UI and reveal and select
+        the exited container in the parent graph. For an invalid active ID
+        or ancestry, set the view to root and clear selection.
         At root return False without changes. There is no navigation stack.
         """
         ...

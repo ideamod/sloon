@@ -44,7 +44,7 @@ def test_sidebar_and_terminal_resize_reuse_graph_snapshot(tmp_path, monkeypatch,
                 viewport = app.query_one(GraphViewport)
                 sidebar = app.query_one("#control-sidebar")
                 assert not sidebar.display
-                assert (viewport.size.width, viewport.size.height) == (100, 30)
+                assert (viewport.size.width, viewport.size.height) == (100, 29)
                 await pilot.press("tab")
                 assert sidebar.display
                 assert viewport.size.width + sidebar.size.width == 100
@@ -54,10 +54,10 @@ def test_sidebar_and_terminal_resize_reuse_graph_snapshot(tmp_path, monkeypatch,
                 assert "─" * (sidebar.size.width - 2) in details
                 await pilot.resize_terminal(72, 22)
                 assert viewport.size.width + sidebar.size.width == 72
-                assert viewport.size.height == 22
+                assert viewport.size.height == 21
                 await pilot.press("tab")
                 assert not sidebar.display
-                assert (viewport.size.width, viewport.size.height) == (72, 22)
+                assert (viewport.size.width, viewport.size.height) == (72, 21)
                 await pilot.pause(0.2)
                 assert app.screen.focused is None
 
@@ -90,7 +90,7 @@ def test_hidden_sidebar_operations_and_editing_refresh_without_polling(tmp_path,
                 await pilot.press("space")
                 assert "Second" not in canvas.render().plain
                 await pilot.press("space", "l")
-                assert graph_ui.get_selected_node() == second
+                assert graph_ui.get_selected_node() == first
                 assert canvas._snapshot.selected_node == second
 
                 await pilot.press("t", "space", "x", "tab")
@@ -111,7 +111,7 @@ def test_hidden_sidebar_operations_and_editing_refresh_without_polling(tmp_path,
                 assert app.query_one("#search-results-scroll").display
                 assert "First" in app.query_one("#search-results", Static).content.plain
                 await pilot.press("enter", "o")
-                created = graph_ui.get_selected_node()
+                created = canvas._snapshot.selected_node
                 assert created in nodes.list_nodes()
                 assert created in nodes.outputs(first)
                 assert canvas._snapshot.selected_node == created
@@ -145,9 +145,9 @@ def test_external_changes_refresh_graph_sidebar_and_active_search(tmp_path):
                 other_ui.select_node(second)
                 await pilot.pause(0.3)
                 assert "External" in canvas.render().plain
-                assert canvas._snapshot.selected_node == second
+                assert canvas._snapshot.selected_node == first
                 details = app.query_one("#selected-node-info", Static)
-                assert f"SELECTED NODE  #{second}" in details.content.plain
+                assert f"SELECTED NODE  #{first}" in details.content.plain
 
                 await pilot.press("tab", "slash", *"external")
                 assert not app.query_one("#control-sidebar").display

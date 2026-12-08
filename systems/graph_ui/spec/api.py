@@ -1,4 +1,4 @@
-"""Public API contract for persistent graph UI state."""
+"""Public API contract for shared graph presentation and view navigation."""
 
 from __future__ import annotations
 
@@ -17,21 +17,22 @@ class GraphUIAPI(Protocol):
         """Select node_id, replacing the previous selection.
 
         Pass None to clear the selection. The node does not need to exist.
-        The change is committed before the method returns unless the caller
-        supplied an active transaction.
+        Persistent navigation commits before returning unless the caller supplied
+        an active transaction. A transient view writes only to memory.
         """
         ...
 
     def get_active_container_id(self) -> str:
-        """Return the persisted textual container ID, defaulting to root ("")."""
+        """Return the textual active container ID, defaulting to root ("")."""
         ...
 
     def set_active_container_id(self, container_id: str) -> None:
-        """Persist the exact textual container ID, using "" for root.
+        """Store the exact textual container ID, using "" for root.
 
         Reject non-strings and strings that cannot be UTF-8 encoded with
         ValueError. Graph UI does not check whether the container exists.
-        Join an active transaction or commit before returning.
+        Persistent navigation joins an active transaction or commits before
+        returning. A transient view writes only to memory.
         """
         ...
 
@@ -135,5 +136,18 @@ def open_graph_ui(connection: sqlite3.Connection) -> GraphUIAPI:
     close it. It uses its own tables and does not inspect or modify graph data.
     Mutations commit when no transaction was active on entry; otherwise they
     join the caller's transaction without committing or rolling it back.
+    """
+    ...
+
+
+def open_graph_view(
+    connection: sqlite3.Connection, *, active_container_id: str, selected_node: int | None,
+) -> GraphUIAPI:
+    """Open independent in-memory navigation over initialized Graph UI storage.
+
+    Start with the supplied container ID and selection. Read and write all
+    presentation settings through the supplied connection as with
+    ``open_graph_ui``. Navigation is never synchronized with persisted records
+    or another view. The view borrows the connection and creates no tables.
     """
     ...

@@ -40,6 +40,21 @@ ID; edges are ordered by source and then target. The existing `node list`,
 `node get-all`, `edges`, `inputs`, and `outputs` commands remain available for
 targeted inspection.
 
+## Workspace tabs
+
+Use `:tabnew` to copy the active view or `:tabnew <path>` to open a workspace
+in a new tab. Relative paths start from the application's working directory.
+Enter paths containing spaces directly after the command. Press 1 through 9
+in normal navigation mode to switch tabs. Use `:tabclose` to close the active
+tab when another tab is open.
+
+Each tab remembers its own container, selection, and graph scroll position for
+the lifetime of the application. Tabs of the same workspace share graph edits
+and presentation settings. The sidebar is shared across tabs. The right-hand
+Session pane continues showing its current worker when you change tabs. Enter
+and `:kill` use the active tab's selection. Press `s` to find workers across
+workspaces.
+
 ## Converting an existing standalone database
 
 Do not move or overwrite a potentially active SQLite database. From the project

@@ -81,8 +81,10 @@ def test_unified_workspace_and_sessions_in_real_panes(tmux, tmp_path):
         capture(tmux, app, "Command worker v2")
         assert viewer(tmux, window) == [session, panel]
 
+        input_keys(terminal, b"\t")
+        capture(tmux, app, f"SELECTED NODE  #{cmd}")
         input_keys(terminal, b"l")
-        eventually(lambda: graph_ui.get_selected_node() == ai)
+        capture(tmux, app, f"SELECTED NODE  #{ai}")
         assert worker(tmux, session) == shell
         input_keys(terminal, b"\r")
         eventually(lambda: fmt(tmux, f"{session}:", "#{window_name}").split("-")[-2] == str(ai))
@@ -93,17 +95,17 @@ def test_unified_workspace_and_sessions_in_real_panes(tmux, tmp_path):
         input_keys(terminal, b"/")
         capture(tmux, app, "node ID or title")
         input_keys(terminal, f"{container}\r".encode())
-        eventually(lambda: graph_ui.get_selected_node() == container)
+        capture(tmux, app, f"SELECTED NODE  #{container}")
         input_keys(terminal, b"g")
-        eventually(lambda: graph_ui.get_active_container_id() == str(container))
+        capture(tmux, app, "sample.sloon / Test container")
         assert worker(tmux, session) == ai_worker
         input_keys(terminal, b"q")
-        eventually(lambda: graph_ui.get_active_container_id() == "")
+        capture(tmux, app, f"SELECTED NODE  #{container}")
         assert worker(tmux, session) == ai_worker
         input_keys(terminal, b"/")
         capture(tmux, app, "node ID or title")
         input_keys(terminal, f"{container}\r".encode())
-        eventually(lambda: graph_ui.get_selected_node() == container)
+        capture(tmux, app, f"SELECTED NODE  #{container}")
         input_keys(terminal, b"\r")
         eventually(lambda: fmt(tmux, f"{session}:", "#{window_name}").split("-")[-2] == str(member))
         capture(tmux, panel, "DELEGATED-WORKER")
@@ -111,14 +113,15 @@ def test_unified_workspace_and_sessions_in_real_panes(tmux, tmp_path):
         assert len(tmux.windows()) == 3
 
         delegated_window = worker(tmux, session).split()[0]
-        assert graph_ui.get_selected_node() == container
+        capture(tmux, app, f"SELECTED NODE  #{container}")
         input_keys(terminal, b":")
         capture(tmux, app, "type <value>")
         input_keys(terminal, b"kill\r")
         eventually(lambda: delegated_window not in tmux.windows())
         assert pane_ids(tmux, window) == [app]
         assert fmt(tmux, window, "#{pane_id}") == app
-        assert graph_ui.get_selected_node() == container
+        capture(tmux, app, f"SELECTED NODE  #{container}")
+        assert graph_ui.get_selected_node() == cmd
         assert graph_ui.get_active_container_id() == ""
         assert set(tmux.windows()) == {shell.split()[0], ai_worker.split()[0]}
 

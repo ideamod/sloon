@@ -40,3 +40,14 @@ class Storage:
     def connection(self) -> sqlite3.Connection: ...
 
     def close(self) -> None: ...
+
+
+def workspace_path(explicit: Path | None) -> Path:
+    """Select a named non-hidden .sloon path for CLI and application use.
+
+    Use the supplied path or the working directory when omitted. Validate the
+    name without searching for workspaces or accessing storage contents.
+    Relative paths retain their usual working-directory interpretation.
+    ``Storage.open`` separately validates the directory and database.
+    """
+    ...

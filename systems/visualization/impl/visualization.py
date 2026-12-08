@@ -973,25 +973,79 @@ class GraphViewport(ScrollableContainer, can_focus=False, can_focus_children=Fal
         snapshot: _Snapshot,
         read_snapshot: Callable[[], _Snapshot],
         theme: Mapping[str, str],
+        *,
+        scroll_position: tuple[float, float] | None = None,
+        reveal_on_resize: bool = True,
     ) -> None:
         self._canvas = _GraphCanvas(snapshot, theme)
         super().__init__(self._canvas, id="graph-viewport")
         self._read_snapshot = read_snapshot
+        self._reveal_on_resize = reveal_on_resize
+        self._pending_scroll: tuple[tuple[float, float], bool] | None = (
+            scroll_position or (0, 0), scroll_position is None,
+        )
+        self._restored_scroll: tuple[float, float] | None = None
         self.background_color = theme["background-color"]
         self.styles.background = self.background_color
         self._canvas.styles.background = self.background_color
 
-    def on_resize(self) -> None:
-        self.call_after_refresh(self._scroll_selected)
+    @property
+    def scroll_position(self) -> tuple[float, float]:
+        if self._pending_scroll is not None:
+            return self._pending_scroll[0]
+        visible = self.scroll_x, self.scroll_y
+        if self._restored_scroll is not None:
+            x, y = self._restored_scroll
+            if visible == (min(x, self.max_scroll_x), min(y, self.max_scroll_y)):
+                return self._restored_scroll
+            self._restored_scroll = None
+        return visible
 
-    def refresh_graph(self) -> bool:
+    def restore_scroll_position(self, position: tuple[float, float]) -> None:
+        self._pending_scroll = (position, False)
+        self.call_after_refresh(self._restore_view_scroll)
+
+    def on_mount(self) -> None:
+        self.call_after_refresh(self._restore_view_scroll)
+
+    def on_resize(self) -> None:
+        if self._reveal_on_resize and self._pending_scroll is None:
+            self.call_after_refresh(self._scroll_selected)
+
+    def _show_view(
+        self,
+        snapshot: _Snapshot,
+        read_snapshot: Callable[[], _Snapshot],
+        scroll_position: tuple[float, float] | None,
+        reveal_on_resize: bool,
+    ) -> None:
+        self._read_snapshot = read_snapshot
+        self._reveal_on_resize = reveal_on_resize
+        self._pending_scroll = (scroll_position or (0, 0), scroll_position is None)
+        if snapshot != self._canvas._snapshot:
+            self._canvas.update_snapshot(snapshot)
+        self.call_after_refresh(self._restore_view_scroll)
+
+    def _restore_view_scroll(self) -> None:
+        if self._pending_scroll is None:
+            return
+        position, reveal_selection = self._pending_scroll
+        self._pending_scroll = None
+        self._restored_scroll = None if reveal_selection else position
+        self.scroll_to(*position, animate=False, force=True, immediate=True)
+        if reveal_selection:
+            self._scroll_selected()
+
+    def refresh_graph(self, *, reveal_selection: bool = True) -> bool:
         try:
             snapshot = self._read_snapshot()
         except Exception:
             return False
         if snapshot != self._canvas._snapshot:
             self._canvas.update_snapshot(snapshot)
-            self.call_after_refresh(self._scroll_selected)
+            if reveal_selection:
+                self._restored_scroll = None
+                self.call_after_refresh(self._scroll_selected)
         return True
 
     def _scroll_selected(self) -> None:
@@ -1081,8 +1135,20 @@ class _Visualization:
         self._snapshot = snapshot
         self._theme = theme
 
-    def create_viewport(self) -> GraphViewport:
-        return GraphViewport(self._snapshot, self._read_snapshot, self._theme)
+    def create_viewport(
+        self, *, viewport: GraphViewport | None = None,
+        scroll_position: tuple[float, float] | None = None,
+        reveal_on_resize: bool = True,
+    ) -> GraphViewport:
+        if viewport is not None:
+            viewport._show_view(
+                self._snapshot, self._read_snapshot, scroll_position, reveal_on_resize,
+            )
+            return viewport
+        return GraphViewport(
+            self._snapshot, self._read_snapshot, self._theme,
+            scroll_position=scroll_position, reveal_on_resize=reveal_on_resize,
+        )
 
     def run(self) -> None:
         _VisualizationApp(self._snapshot, self._read_snapshot, self._theme).run()

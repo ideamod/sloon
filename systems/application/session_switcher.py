@@ -124,9 +124,9 @@ class SessionSwitcher(ModalScreen[None]):
     #session-message.error { color: $error; }
     """
 
-    def __init__(self, workspace_path: Path) -> None:
+    def __init__(self, workspace_paths: tuple[Path, ...]) -> None:
         super().__init__()
-        self._workspace_path = workspace_path
+        self._workspace_paths = workspace_paths
         self._entries: dict[str, tuple[SessionEntry, str]] = {}
         self._next_option_id = 0
         self._discovery_error = ""
@@ -137,7 +137,7 @@ class SessionSwitcher(ModalScreen[None]):
             yield Static("Sessions", id="session-switcher-title")
             yield Static(id="session-filter", markup=False)
             yield Input(placeholder="Search sessions", id="session-query", compact=True,
-                        select_on_focus=False)
+                        select_on_focus=False, disabled=True)
             yield OptionList(id="session-options", compact=True)
             yield Static(id="session-message", markup=False)
             yield Static(self.NORMAL_HINTS, id="session-hints")
@@ -147,7 +147,7 @@ class SessionSwitcher(ModalScreen[None]):
 
     def _refresh_inventory(self, index: int = 0) -> None:
         try:
-            workers = list_workers(known_workspaces=(self._workspace_path,))
+            workers = list_workers(known_workspaces=self._workspace_paths)
             entries = resolve_entries(workers)
         except (OSError, RuntimeError) as error:
             self._discovery_error = f"Could not list sessions: {error}"
@@ -210,6 +210,7 @@ class SessionSwitcher(ModalScreen[None]):
         options.can_focus = False
         self.query_one("#session-filter").display = False
         self.query_one("#session-hints", Static).update(self.SEARCH_HINTS)
+        query.disabled = False
         query.display = True
         self.set_focus(query)
         query.cursor_position = len(query.value)
@@ -226,6 +227,7 @@ class SessionSwitcher(ModalScreen[None]):
         query = self.query_one(Input)
         query.value = value
         query.display = False
+        query.disabled = True
         self.query_one(OptionList).can_focus = True
         self.query_one("#session-hints", Static).update(self.NORMAL_HINTS)
         self._filter(value, fallback_id=fallback_id)

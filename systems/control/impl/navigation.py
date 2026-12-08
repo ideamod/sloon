@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
@@ -118,8 +119,24 @@ class _Control:
         self._resolve_node_type = resolve_node_type
         self._workspace_path = workspace_path
 
+    @contextmanager
+    def _navigation_transaction(self) -> Iterator[None]:
+        container_id = self._graph_ui.get_active_container_id()
+        selected = self._graph_ui.get_selected_node()
+        try:
+            with self._nodes.transaction():
+                yield
+        except BaseException:
+            # Persistent navigation rolls back with Nodes. A transient view
+            # needs its navigation restored separately.
+            if self._graph_ui.get_active_container_id() != container_id:
+                self._graph_ui.set_active_container_id(container_id)
+            if self._graph_ui.get_selected_node() != selected:
+                self._graph_ui.select_node(selected)
+            raise
+
     def enter_container(self) -> bool:
-        with self._nodes.transaction():
+        with self._navigation_transaction():
             selected = self._existing_selection()
             if selected is None or self._nodes.get(selected, "type", "") != "container":
                 return False
@@ -128,7 +145,7 @@ class _Control:
         return True
 
     def leave_container(self) -> bool:
-        with self._nodes.transaction():
+        with self._navigation_transaction():
             if not self._graph_ui.get_active_container_id():
                 return False
             _, _, active_id = self._active_graph()
@@ -233,7 +250,7 @@ class _Control:
     def select_search_result(self, node_id: int) -> bool:
         if type(node_id) is not int or node_id <= 0:
             return False
-        with self._nodes.transaction():
+        with self._navigation_transaction():
             if not self._nodes.node_exists(node_id):
                 return False
             container_id = self._nodes.get(node_id, "container_id", "")
@@ -357,7 +374,7 @@ class _Control:
         return self._create_connected_node(output=False)
 
     def _create_connected_node(self, *, output: bool) -> int | None:
-        with self._nodes.transaction():
+        with self._navigation_transaction():
             members, active_id = self._active_members()
             cell = None
             if self._graph_ui.get_container_layout(active_id) == "free":
@@ -404,7 +421,7 @@ class _Control:
         }
 
     def create_node(self) -> int:
-        with self._nodes.transaction():
+        with self._navigation_transaction():
             _, _, active_id = self._active_graph()
             new_node = self._create_node(active_id)
             self._graph_ui.select_node(new_node)
@@ -416,7 +433,7 @@ class _Control:
         return self._nodes.create_node()
 
     def delete_selected(self) -> int | None:
-        with self._nodes.transaction():
+        with self._navigation_transaction():
             members, edges, _ = self._active_graph()
             selected = self._existing_selection(self._projection(members, edges))
             if selected is None:
