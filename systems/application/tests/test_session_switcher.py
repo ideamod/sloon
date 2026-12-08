@@ -100,13 +100,22 @@ def test_modal_search_navigation_and_attachment_preserve_graph_state(tmp_path, m
                 options = app.screen.query_one(OptionList)
                 assert options.option_count == 2
                 assert options.highlighted == 0
+                query = app.screen.query_one(Input)
+                assert not query.display and options.has_focus
+                await pilot.press("j")
+                assert options.highlighted == 1
+                await pilot.press("k")
+                assert options.highlighted == 0
                 await pilot.press("down")
                 assert options.highlighted == 1
                 await pilot.press("up")
                 assert options.highlighted == 0
-                await pilot.press(*"beta", "space", *"external", "space", *"WORK")
+                await pilot.press("slash", *"beta", "space", *"external", "space", *"WORK")
                 assert options.option_count == 1
                 assert "Beta exited" in options.highlighted_option.prompt.plain
+                await pilot.press("enter")
+                attach.assert_not_called()
+                assert not query.display and options.has_focus
                 await pilot.press("enter")
                 attach.assert_called_once_with(workers[1])
                 assert not app.screen.is_modal
@@ -142,15 +151,13 @@ def test_empty_no_matches_and_attachment_failure_keep_modal_safe(tmp_path, monke
                 assert not app.screen.is_modal
                 attach.assert_not_called()
 
-                await pilot.press("s", *"unmatched")
+                await pilot.press("s", "slash", *"unmatched")
                 assert isinstance(app.screen, SessionSwitcher)
                 message = app.screen.query_one("#session-message", Static)
                 assert message.content == "No matching sessions"
                 await pilot.press("enter")
                 attach.assert_not_called()
-                app.screen.query_one(Input).value = ""
-                await pilot.pause()
-                await pilot.press("enter")
+                await pilot.press("slash", *(["backspace"] * len("unmatched")), "enter", "enter")
                 assert message.content == "Worker disappeared"
                 assert app.screen.is_modal
                 await pilot.press("escape")
@@ -185,7 +192,7 @@ def test_repeated_kills_preserve_filter_and_nearest_entry(tmp_path, monkeypatch)
         async def exercise():
             async with app.run_test() as pilot:
                 sidebar = app.query_one("#control-sidebar")
-                await pilot.press("tab", "s", *"other", "down")
+                await pilot.press("tab", "s", "slash", *"other", "enter", "j")
                 modal = app.screen
                 query = modal.query_one(Input)
                 options = modal.query_one(OptionList)
@@ -196,7 +203,7 @@ def test_repeated_kills_preserve_filter_and_nearest_entry(tmp_path, monkeypatch)
 
                 await pilot.press("ctrl+x")
                 assert modal is app.screen
-                assert query.value == "other" and query.has_focus
+                assert query.value == "other" and not query.display and options.has_focus
                 assert options.highlighted == 1
                 assert "Node #3" in options.highlighted_option.prompt.plain
 
@@ -209,10 +216,9 @@ def test_repeated_kills_preserve_filter_and_nearest_entry(tmp_path, monkeypatch)
                 assert message.content == "No matching sessions"
                 assert discovery.call_count == 4
 
-                query.value = ""
-                await pilot.pause()
+                await pilot.press("slash", *(["backspace"] * len("other")), "enter")
                 await pilot.press("ctrl+x", "ctrl+x")
-                assert query.has_focus
+                assert not query.display and not query.has_focus
                 assert message.content == "No Sloon sessions"
                 assert options.highlighted is None
                 assert sidebar.display
@@ -256,3 +262,76 @@ def test_kill_and_refresh_failures_leave_the_switcher_usable(tmp_path, monkeypat
         connection = storage.connection()
         asyncio.run(exercise())
     assert [call.args[0] for call in terminate.call_args_list] == [workers[0], workers[1], workers[0]]
+
+
+def test_search_can_be_edited_accepted_and_cancelled_without_opening_or_killing(tmp_path, monkeypatch):
+    workspace = tmp_path / "home.sloon"
+    workers = tuple(_worker(workspace, node) for node in range(1, 4))
+    titles = ("Task JK", "Task backup", "Other")
+    entries = [session_switcher.SessionEntry(worker, title) for worker, title in zip(workers, titles)]
+    discover = Mock(return_value=workers)
+    attach, terminate = Mock(), Mock()
+    monkeypatch.setattr(session_switcher, "list_workers", discover)
+    monkeypatch.setattr(session_switcher, "resolve_entries", Mock(return_value=entries))
+    monkeypatch.setattr(session_switcher, "attach_worker", attach)
+    monkeypatch.setattr(session_switcher, "kill_worker", terminate)
+
+    async def exercise():
+        app = application.SloonApp(Nodes(connection), open_graph_ui(connection), workspace, connection)
+        async with app.run_test() as pilot:
+            await pilot.press("s", "j", "slash")
+            modal = app.screen
+            options = modal.query_one(OptionList)
+            query = modal.query_one(Input)
+            active_filter = modal.query_one("#session-filter", Static)
+            hints = modal.query_one("#session-hints", Static)
+            assert query.display and query.has_focus
+            assert hints.content == "Enter Apply  Esc Cancel"
+            await pilot.press(*"task")
+            assert options.option_count == 2
+            assert options.highlighted == 1
+            await pilot.press("up")
+            assert options.highlighted == 0
+            await pilot.press("down")
+            assert options.highlighted == 1
+            await pilot.press("ctrl+x")
+            terminate.assert_not_called()
+            assert query.value == "task"
+            await pilot.press("enter")
+            assert modal is app.screen
+            assert not query.display and options.has_focus
+            assert active_filter.display and active_filter.content == "/task"
+            assert "Ctrl+x Kill" in hints.content
+            assert options.highlighted == 1
+            attach.assert_not_called()
+
+            await pilot.press("slash", "space", "j", "k")
+            assert query.value == "task jk"
+            assert not active_filter.display
+            assert options.option_count == 1
+            assert "Task JK" in options.highlighted_option.prompt.plain
+            await pilot.press("z")
+            assert options.option_count == 0
+            assert query.has_focus
+            await pilot.press("escape")
+            assert modal is app.screen
+            assert active_filter.display and active_filter.content == "/task"
+            assert options.option_count == 2
+            assert options.highlighted == 1
+            assert not query.display and options.has_focus
+
+            await pilot.press("slash", *(["backspace"] * len("task")), "enter")
+            assert options.option_count == 3
+            assert options.highlighted == 1
+            assert not active_filter.display
+            assert not query.display and options.has_focus
+            await pilot.press("escape")
+            assert not app.screen.is_modal
+            assert app.screen.focused is None
+
+    with closing(Storage.initialize(workspace)) as storage:
+        connection = storage.connection()
+        asyncio.run(exercise())
+    attach.assert_not_called()
+    terminate.assert_not_called()
+    discover.assert_called_once_with(known_workspaces=(workspace,))

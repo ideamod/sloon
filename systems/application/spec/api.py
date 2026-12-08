@@ -24,23 +24,33 @@ the inventory. Do not change workspace databases to retrieve metadata.
 
 Show the workspace name, node title, optional root-to-leaf container path,
 and running or exited state. Use a green filled circle for running and a
-muted hollow circle for exited. Case-insensitively filter by title,
-workspace, and container path using the in-memory inventory. Up and Down
-move the selection, Enter opens the selected worker, and Escape dismisses
-the modal. Distinguish an empty inventory from a filter with no results.
-The modal owns its input, including keys normally bound to graph actions.
+muted hollow circle for exited. The switcher opens in normal mode with
+its search input hidden. Use j or Down to select the next worker and k
+or Up to select the previous worker. Enter opens the selected worker
+in the current window's Session pane and dismisses the modal on success.
+Escape dismisses the modal. Ctrl+x immediately terminates the highlighted
+worker through Sessions, including exited workers and legacy workers whose
+workspace path is unknown. With no highlighted worker, Ctrl+x has no effect.
 
-Open the existing worker in the current window's Session pane through
-Sessions and dismiss the modal on success. Ctrl+x immediately terminates
-the highlighted worker through Sessions, including exited workers and
-legacy workers whose workspace path is unknown. Show Ctrl+x Kill in
-the shortcut hints. With no highlighted worker, Ctrl+x has no effect.
+Slash enters search mode and shows and focuses the input with the
+previously accepted query. Case-insensitively filter by title, workspace,
+and container path as the user types, using the in-memory inventory.
+Printable keys, including j and k, enter text. Up and Down can still move
+through matching workers. Enter accepts the query
+and returns to normal mode. Escape discards the edits, restores the
+previous filter, and returns to normal mode. Both keys leave the modal
+open. Ctrl+x cannot terminate a worker in search mode. When returning
+to normal mode, hide the input and show the accepted filter if non-empty.
+Accepting an empty query clears the filter. Preserve the highlighted
+worker when it remains visible across filter changes. Show mode-specific
+shortcut hints and keep keyboard input within the modal.
 
 On successful termination, keep the modal open and refresh its read-only
-inventory with the current search text and cursor intact. Highlight the
-entry at the previous visible index or the last entry when the index
-is past the end. Use the existing empty states. Report attachment,
-termination, and refresh failures through the modal's error message.
+inventory with the accepted filter intact. Highlight the entry at the
+previous visible index or the last entry when the index is past the end.
+Distinguish an empty inventory from a filter with no results. Report
+attachment, termination, and refresh failures through the modal's error
+message.
 Preserve keyboard focus in Sloon, current workspace, active container,
 graph selection, graph data, and sidebar visibility. Collect fresh session
 information on opening the modal and after successful termination.

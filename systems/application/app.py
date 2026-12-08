@@ -21,7 +21,7 @@ from .session_switcher import SessionSwitcher
 class SloonApp(ControlApp):
     BINDINGS = [
         Binding("tab", "toggle_sidebar", "Toggle sidebar", show=False, priority=True),
-        Binding("s", "switch_session", "Switch session", show=False),
+        Binding("s", "switch_session", "Switch session", show=False, priority=True),
     ]
 
     CSS = ControlApp.CSS + """
@@ -77,8 +77,8 @@ class SloonApp(ControlApp):
         if sidebar.display:
             self.call_after_refresh(self._refresh_selected_node_info)
 
-    def action_switch_session(self) -> None:
-        self.push_screen(SessionSwitcher(self._workspace_path), self._session_switcher_closed)
+    async def action_switch_session(self) -> None:
+        await self.push_screen(SessionSwitcher(self._workspace_path), self._session_switcher_closed)
 
     def _session_switcher_closed(self, _result: None) -> None:
         self._refresh_workspace()
@@ -88,7 +88,7 @@ class SloonApp(ControlApp):
         self.query_one("#search-results-scroll").display = True
 
     def _refresh_selected_node_info(self, *, width: int | None = None) -> None:
-        if self.screen.is_modal:
+        if not self.screen_stack or self.screen.is_modal:
             return
         sidebar = self.query_one("#control-sidebar", Vertical)
         if sidebar.display:
@@ -99,7 +99,7 @@ class SloonApp(ControlApp):
         return external, self._connection.total_changes
 
     def _refresh_workspace(self) -> None:
-        if self.screen.is_modal:
+        if not self.screen_stack or self.screen.is_modal:
             return
         try:
             revision = self._read_revision()

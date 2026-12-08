@@ -93,11 +93,18 @@ def _read_node(nodes: Nodes, cache: dict[int, dict[str, str]], node_id: int) -> 
 
 class SessionSwitcher(ModalScreen[None]):
     BINDINGS = [
-        Binding("escape", "dismiss", show=False, priority=True),
+        Binding("escape", "escape", show=False, priority=True),
+        Binding("k", "previous", show=False),
+        Binding("j", "next", show=False),
         Binding("up", "previous", show=False, priority=True),
         Binding("down", "next", show=False, priority=True),
+        Binding("slash", "search", show=False, priority=True),
+        Binding("enter", "open_worker", show=False, priority=True),
         Binding("ctrl+x", "kill_worker", "Kill", show=False, priority=True),
     ]
+
+    NORMAL_HINTS = "j/k ↑/↓ Select  / Search  Enter Open  Ctrl+x Kill  Esc Close"
+    SEARCH_HINTS = "Enter Apply  Esc Cancel"
 
     DEFAULT_CSS = """
     SessionSwitcher { align: center middle; background: $background 55%; }
@@ -111,8 +118,9 @@ class SessionSwitcher(ModalScreen[None]):
         background: $surface;
     }
     #session-switcher-title { text-style: bold; }
+    #session-query, #session-filter { display: none; }
     #session-options { height: auto; max-height: 12; }
-    #session-message, #session-hints { height: auto; color: $text-muted; }
+    #session-filter, #session-message, #session-hints { height: auto; color: $text-muted; }
     #session-message.error { color: $error; }
     """
 
@@ -122,17 +130,19 @@ class SessionSwitcher(ModalScreen[None]):
         self._entries: dict[str, tuple[SessionEntry, str]] = {}
         self._next_option_id = 0
         self._discovery_error = ""
+        self._search_origin: tuple[str, str | None] | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="session-switcher"):
             yield Static("Sessions", id="session-switcher-title")
-            yield Input(placeholder="Search sessions", id="session-query", compact=True)
+            yield Static(id="session-filter", markup=False)
+            yield Input(placeholder="Search sessions", id="session-query", compact=True,
+                        select_on_focus=False)
             yield OptionList(id="session-options", compact=True)
             yield Static(id="session-message", markup=False)
-            yield Static("↑/↓ Select  Enter Open  Ctrl+x Kill  Esc Close", id="session-hints")
+            yield Static(self.NORMAL_HINTS, id="session-hints")
 
     def on_mount(self) -> None:
-        self.query_one("#session-query", Input).focus()
         self._refresh_inventory()
 
     def _refresh_inventory(self, index: int = 0) -> None:
@@ -152,24 +162,34 @@ class SessionSwitcher(ModalScreen[None]):
             self._discovery_error = ""
         self._filter(self.query_one(Input).value, index)
 
-
     def _message(self, text: str, *, error: bool = False) -> None:
         message = self.query_one("#session-message", Static)
         message.update(text)
         message.set_class(error, "error")
         message.display = bool(text)
 
-    def _filter(self, value: str, index: int = 0) -> None:
+    def _filter(self, value: str, index: int | None = None, fallback_id: str | None = None) -> None:
+        options = self.query_one(OptionList)
+        selected = options.highlighted_option
+        if index is None:
+            index = options.highlighted or 0
         terms = value.casefold().split()
         matches = [
             Option(entry.render(), id=option_id)
             for option_id, (entry, text) in self._entries.items()
             if all(term in text for term in terms)
         ]
-        options = self.query_one(OptionList)
         options.clear_options().add_options(matches)
         options.display = bool(matches)
-        options.highlighted = min(index, len(matches) - 1) if matches else None
+        if matches:
+            indexes = {option.id: index for index, option in enumerate(matches)}
+            nearest = indexes.get(fallback_id, min(index, len(matches) - 1))
+            options.highlighted = indexes.get(selected.id, nearest) if selected else nearest
+        if self._search_origin is None:
+            active_filter = self.query_one("#session-filter", Static)
+            active_filter.update(f"/{value}")
+            active_filter.display = bool(terms)
+            self.set_focus(options if matches else None)
         if self._discovery_error:
             self._message(self._discovery_error, error=True)
         elif not self._entries:
@@ -177,9 +197,43 @@ class SessionSwitcher(ModalScreen[None]):
         else:
             self._message("" if matches else "No matching sessions")
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in {"search", "open_worker", "kill_worker"}:
+            return self._search_origin is None
+        return super().check_action(action, parameters)
+
+    def action_search(self) -> None:
+        query = self.query_one(Input)
+        options = self.query_one(OptionList)
+        selected = options.highlighted_option
+        self._search_origin = query.value, selected.id if selected else None
+        options.can_focus = False
+        self.query_one("#session-filter").display = False
+        self.query_one("#session-hints", Static).update(self.SEARCH_HINTS)
+        query.display = True
+        self.set_focus(query)
+        query.cursor_position = len(query.value)
+
+    def action_escape(self) -> None:
+        if self._search_origin is None:
+            self.dismiss()
+        else:
+            query, option_id = self._search_origin
+            self._finish_search(query, option_id)
+
+    def _finish_search(self, value: str, fallback_id: str | None = None) -> None:
+        self._search_origin = None
+        query = self.query_one(Input)
+        query.value = value
+        query.display = False
+        self.query_one(OptionList).can_focus = True
+        self.query_one("#session-hints", Static).update(self.NORMAL_HINTS)
+        self._filter(value, fallback_id=fallback_id)
+
     def on_input_changed(self, event: Input.Changed) -> None:
         event.stop()
-        self._filter(event.value)
+        if self._search_origin is not None:
+            self._filter(event.input.value)
 
     def action_previous(self) -> None:
         self.query_one(OptionList).action_cursor_up()
@@ -203,12 +257,18 @@ class SessionSwitcher(ModalScreen[None]):
             del self._entries[option_id]
             self._refresh_inventory(index)
 
+    def action_open_worker(self) -> None:
+        self.query_one(OptionList).action_select()
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
-        self.query_one(OptionList).action_select()
+        if self._search_origin is not None:
+            self._finish_search(event.value)
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
+        if self._search_origin is not None:
+            return
         selected = self._entries.get(event.option_id) if event.option_id is not None else None
         if selected is None:
             return

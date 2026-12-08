@@ -59,10 +59,21 @@ def test_switcher_attaches_existing_cross_workspace_workers_and_leaves_kill_scop
     capture(tmux, app, "● Live assistant")
     capture(tmux, app, "Home delegate")
     assert pane_ids(tmux, window) == [app]
+    assert "Search sessions" not in tmux.run("capture-pane", "-p", "-t", app)
+    input_keys(terminal, b"/")
+    capture(tmux, app, "Search sessions")
     input_keys(terminal, b"bUILD")
     eventually(lambda: "Home delegate" not in tmux.run("capture-pane", "-p", "-t", app))
-    input_keys(terminal, b"\x1b[B")
-    input_keys(terminal, b"\x1b[A")
+    input_keys(terminal, b"\r")
+    capture(tmux, app, "/bUILD")
+    assert pane_ids(tmux, window) == [app]
+
+    input_keys(terminal, b"/jk")
+    capture(tmux, app, "No matching sessions")
+    input_keys(terminal, b"\x1b")
+    capture(tmux, app, "/bUILD")
+    capture(tmux, app, "Finished job")
+    input_keys(terminal, b"jk")
     input_keys(terminal, b"\r")
     session, pane = eventually(lambda: viewer(tmux, window))
     capture(tmux, pane, "FINISHED-OUTPUT")
@@ -78,17 +89,22 @@ def test_switcher_attaches_existing_cross_workspace_workers_and_leaves_kill_scop
     capture(tmux, app, "SELECTED NODE")
     input_keys(terminal, b"s")
     capture(tmux, app, "Live assistant")
-    input_keys(terminal, b"live\r")
+    input_keys(terminal, b"/live\r")
+    capture(tmux, app, "/live")
+    assert worker(tmux, session).split()[0] == dead
+    input_keys(terminal, b"\r")
     capture(tmux, pane, "LIVE-OUTPUT")
     assert viewer(tmux, window) == [session, pane]
     assert worker(tmux, session).split()[0] == live
     capture(tmux, app, "SELECTED NODE")
     assert fmt(tmux, window, "#{pane_id}") == app
 
-    input_keys(terminal, b"s")
+    input_keys(terminal, b"s/")
     capture(tmux, app, "Search sessions")
     input_keys(terminal, b"\x1b")
-    eventually(lambda: "Search sessions" not in tmux.run("capture-pane", "-p", "-t", app))
+    capture(tmux, app, "Ctrl+x Kill")
+    input_keys(terminal, b"\x1b")
+    eventually(lambda: "Ctrl+x Kill" not in tmux.run("capture-pane", "-p", "-t", app))
     assert worker(tmux, session).split()[0] == live
 
     input_keys(terminal, b":")
@@ -100,9 +116,13 @@ def test_switcher_attaches_existing_cross_workspace_workers_and_leaves_kill_scop
     assert fmt(tmux, window, "#{pane_id}") == app
     input_keys(terminal, b"s")
     capture(tmux, app, "Ctrl+x Kill")
-    input_keys(terminal, b"build")
-    capture(tmux, app, "build")
+    input_keys(terminal, b"/build")
+    capture(tmux, app, "Enter Apply")
     input_keys(terminal, b"\x1b[B")
+    input_keys(terminal, b"\x18")
+    assert set(tmux.windows()) == {dead, live}
+    input_keys(terminal, b"\r")
+    capture(tmux, app, "/build")
     input_keys(terminal, b"\x18")
     eventually(lambda: live not in tmux.windows())
     assert set(tmux.windows()) == {dead}
