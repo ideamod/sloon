@@ -32,6 +32,12 @@ Up to nine tabs are supported. ``:tabclose`` closes the active tab, activates
 its successor or previous tab when closing the last position, and renumbers
 the bar. Closing the only tab is a no-op.
 
+The application supplies a tab-opening capability to Control for node
+execution. The built-in ``sloon-link`` uses the same opener and tab limit
+as ``:tabnew <path>``. On success, preserve the original view, the Session
+pane, and its displayed worker. If opening fails, report the error
+through Control's execution status.
+
 The application mounts one graph viewport and renders only the active view.
 A switch restores the target's saved origin within current graph bounds.
 Inactive tabs have no polling loops, projection, layout, or edge routing.

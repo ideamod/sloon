@@ -55,6 +55,12 @@ Session pane continues showing its current worker when you change tabs. Enter
 and `:kill` use the active tab's selection. Press `s` to find workers across
 workspaces.
 
+To open a workspace from the graph, give a node type `sloon-link` and set
+its parameter to the target `.sloon` path. Select the node and press Enter.
+This opens a tab in the current application. Relative paths start from the
+application's working directory. The separate `sloon-link-tmux` type opens
+or reuses a tmux window and requires an absolute path.
+
 ## Converting an existing standalone database
 
 Do not move or overwrite a potentially active SQLite database. From the project

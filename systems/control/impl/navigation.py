@@ -113,11 +113,13 @@ class _Control:
         graph_ui: GraphUIAPI,
         resolve_node_type: Callable[[str], NodeType],
         workspace_path: Path,
+        open_workspace_tab: Callable[[Path], None] | None,
     ) -> None:
         self._nodes = nodes
         self._graph_ui = graph_ui
         self._resolve_node_type = resolve_node_type
         self._workspace_path = workspace_path
+        self._open_workspace_tab = open_workspace_tab
 
     @contextmanager
     def _navigation_transaction(self) -> Iterator[None]:
@@ -762,6 +764,7 @@ class _Control:
                 node_id=selected,
                 workspace_path=self._workspace_path,
                 nodes=self._nodes,
+                open_workspace_tab=self._open_workspace_tab,
             )
         )
         return True
@@ -859,5 +862,6 @@ def open_control(
     resolve_node_type: Callable[[str], NodeType],
     *,
     workspace_path: Path,
+    open_workspace_tab: Callable[[Path], None] | None = None,
 ) -> ControlAPI:
-    return _Control(nodes, graph_ui, resolve_node_type, workspace_path)
+    return _Control(nodes, graph_ui, resolve_node_type, workspace_path, open_workspace_tab)

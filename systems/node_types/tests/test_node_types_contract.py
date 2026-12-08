@@ -32,6 +32,7 @@ def context(tmp_path):
 def test_node_context_exposes_nodes_and_is_immutable(context, tmp_path):
     nodes = context.nodes
     assert context.workspace_path == tmp_path
+    assert context.open_workspace_tab is None
     with pytest.raises(FrozenInstanceError):
         context.node_id = 2
 
@@ -51,7 +52,7 @@ def test_node_render_is_immutable_and_defaults_to_solid():
 
 @pytest.mark.parametrize(
     "identifier",
-    ["void", "text", "file", "link", "agent", "copy", "external_node", "cmd-session"],
+    ["void", "text", "file", "link", "agent", "copy", "external_node", "cmd-session", "sloon-link"],
 )
 def test_resolver_automatically_discovers_builtin_identifiers(identifier: str) -> None:
     assert resolve_node_type(identifier).type == identifier
@@ -344,12 +345,32 @@ def test_link_with_missing_or_empty_param_does_not_launch(context, monkeypatch, 
 
 @pytest.mark.parametrize(
     "identifier",
-    ["agent", "cmd", "cmd-session", "cmd-terminal", "container", "copy", "sloon-link-tmux"],
+    ["agent", "cmd", "cmd-session", "cmd-terminal", "container", "copy", "sloon-link", "sloon-link-tmux"],
 )
 def test_other_builtins_provide_no_agent_input_or_read_node_data(tmp_path, identifier):
     nodes = Mock(spec=Nodes)
     assert resolve_node_type(identifier).get_agent_input(NodeContext(1, tmp_path, nodes)) == ""
     assert nodes.mock_calls == []
+
+
+def test_sloon_link_requires_tab_capability_and_renders_stored_title(context):
+    context.nodes.set(context.node_id, "param", "/target.sloon")
+    context.nodes.set(context.node_id, "title", "Target workspace")
+    node_type = resolve_node_type("sloon-link")
+
+    assert node_type.render(context) == NodeRender("Target workspace", "dashed")
+    with pytest.raises(RuntimeError, match="requires an application that supports workspace tabs"):
+        node_type.execute(context)
+
+
+def test_sloon_link_reads_current_parameter_and_expands_home(context):
+    context.nodes.set(context.node_id, "param", "  ~/shared workspace.sloon\n")
+    open_tab = Mock()
+    execution_context = replace(context, open_workspace_tab=open_tab)
+
+    resolve_node_type("sloon-link").execute(execution_context)
+
+    open_tab.assert_called_once_with(Path.home() / "shared workspace.sloon")
 
 
 @pytest.mark.parametrize("type_name", ["void", "future-type"])

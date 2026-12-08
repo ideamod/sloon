@@ -5,6 +5,8 @@ from pathlib import Path
 from systems import sessions
 from systems.node_types.spec.api import NodeContext, NodeRender
 
+from ...workspace_link import read_workspace_link
+
 
 SLOON_COMMAND = (str(Path(__file__).resolve().parents[5] / "sloon"),)
 
@@ -20,12 +22,7 @@ class SloonLinkTmux:
         return ""
 
     def execute(self, context: NodeContext) -> None:
-        raw = context.nodes.get(context.node_id, "param", "").strip()
-        if not raw:
-            raise ValueError("param must contain a .sloon path")
-        path = Path(raw).expanduser()
-        if not path.is_absolute() or path.suffix != ".sloon":
-            raise ValueError("param must be an absolute .sloon path")
+        raw, path = read_workspace_link(context, require_absolute=True)
         prefix = (*SLOON_COMMAND, "--workspace", str(path.resolve(strict=True)))
         sessions.open_workspace(raw, (*prefix, "app"))
 

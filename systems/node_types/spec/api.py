@@ -9,6 +9,7 @@ by the resolver.
 Node Types does not own node, edge, or property persistence.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -56,6 +57,13 @@ class NodeContext:
             explicit mutations during execution, and execution does not
             implicitly change status.
 
+        open_workspace_tab:
+            Optional execution capability supplied by a workspace application.
+            Pass a workspace path to open and activate a new tab. Relative
+            paths use the caller's working directory. Opening failures raise
+            an exception without changing the existing tabs. The default is
+            None. Rendering and agent-input contexts leave it unset.
+
     The context is immutable as a container, but the APIs referenced
     by it may perform mutations.
 
@@ -65,6 +73,7 @@ class NodeContext:
     node_id: int
     workspace_path: Path
     nodes: Nodes
+    open_workspace_tab: Callable[[Path], None] | None = None
 
 
 class NodeType(Protocol):
@@ -191,8 +200,9 @@ descendants of nested containers play no role in the lookup.
 Raise ValueError identifying the container when there is no matching member
 or more than one. With exactly one match, resolve that member's current type
 through the Node Type resolver, using Void if the type is absent. Delegate to
-its ``execute`` with the member's node ID, the same workspace path, and the
-same Nodes API. Propagate the member's execution errors unchanged.
+its ``execute`` with the member's node ID and the original workspace path,
+Nodes API, and execution capabilities. Propagate the member's execution
+errors unchanged.
 
 External Node
 -------------
@@ -304,6 +314,20 @@ parent directory to ``systems.sessions.execute()``. Sessions owns launch,
 persistence, and switching. The runner performs no shell invocation or node
 writes and propagates input and Sessions errors.
 
+Sloon Link
+----------
+The built-in ``sloon-link`` renders the stored title with a dashed border and
+returns empty agent input. Executing it requires the optional
+``open_workspace_tab`` capability. Without it, raise a descriptive runtime
+error.
+
+Read and trim ``param``, expand a leading home directory, and require a
+``.sloon`` path. Share these parameter rules with Sloon Link Tmux. Accept
+relative paths using the same working-directory rule as ``:tabnew``. Pass the
+path to the capability and let the application validate storage, enforce the
+tab limit, and open the tab. Propagate errors through normal node execution.
+The original tab, the current Session pane and its worker stay in place.
+
 Sloon Link Tmux
 ---------------
 The built-in ``sloon-link-tmux`` opens or reuses a workspace window in
@@ -358,6 +382,9 @@ The Node Types contract test suite must:
   sessions. Change selection, navigate, and enter and leave containers
   without changing the displayed worker.
   Keep the existing argv, prompt, and error regression tests.
+- Test Sloon Link path handling, its missing execution capability, and
+  opening tabs through both direct and Container execution. Exercise the
+  terminal application with a live worker in an isolated tmux server.
 - Test agent input from every built-in and from a discovered user package.
 - Not require other dedicated behavioral tests for file, agent, or
   future custom types.

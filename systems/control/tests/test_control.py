@@ -653,6 +653,20 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(context.nodes.get_all(context.node_id), properties)
         self.assertEqual(self.graph_ui.get_selected_node(), selected)
 
+    def test_execute_sloon_link_without_a_tab_host_reports_error(self) -> None:
+        selected = self.nodes.create_node(type="sloon-link", param="/target.sloon")
+        self.graph_ui.select_node(selected)
+        control = open_control(
+            self.nodes, self.graph_ui, resolve_node_type, workspace_path=WORKSPACE_PATH,
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError, "requires an application that supports workspace tabs",
+        ):
+            control.execute_selected()
+
+        self.assertEqual(self.graph_ui.get_selected_node(), selected)
+
     def test_execute_unassigned_node_uses_void_without_persisting(self) -> None:
         selected = self.nodes.create_node()
         self.graph_ui.select_node(selected)

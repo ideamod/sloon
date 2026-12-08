@@ -762,8 +762,9 @@ class ControlAPI(Protocol):
         1. Read the selected node's stored type, using "void" when absent.
         2. Resolve its Node Type.
         3. Build NodeContext with the selected node ID, the absolute workspace
-           path, and the Nodes API. The Node Type reads any required
-           properties through Nodes.
+           path, the Nodes API, and the caller's optional tab-opening
+           capability. The Node Type reads any required properties through
+           Nodes.
         4. Call NodeType.execute(context).
         5. Return True if execute returns normally.
 
@@ -796,6 +797,7 @@ def open_control(
     resolve_node_type: Callable[[str], NodeType],
     *,
     workspace_path: Path,
+    open_workspace_tab: Callable[[Path], None] | None = None,
 ) -> ControlAPI:
     """Open graph controls over existing system APIs.
 
@@ -813,7 +815,9 @@ def open_control(
             ``resolve_node_type`` interface.
 
     The caller supplies the absolute path of the workspace backing Nodes.
-    Control passes it to every node execution context.
+    Control passes it to every node execution context. When supplied,
+    ``open_workspace_tab`` is available only in the execution context.
+    Standalone callers can omit it.
 
     Control does not own the dependencies or their connections.
 

@@ -101,3 +101,56 @@ def test_tabs_keep_workers_global_and_target_execution_by_workspace(tmux, tmp_pa
     eventually(lambda: pane_ids(tmux, window) == [app])
     assert fmt(tmux, window, "#{pane_id}") == app
     assert tmux.client_location(client) == "origin:home"
+
+
+def test_sloon_link_opens_tab_in_same_application_with_worker_displayed(tmux, tmp_path):
+    source = tmp_path / "source.sloon"
+    target = tmp_path / "target workspace.sloon"
+    with closing(Storage.initialize(source)) as storage:
+        connection = storage.connection()
+        nodes = Nodes(connection)
+        session_node = nodes.create_node(
+            type="cmd-session", title="Background worker",
+            param="/bin/sh -c 'echo LINK-WORKER; exec /bin/sh -i'",
+        )
+        link = nodes.create_node(type="sloon-link", title="Open target", param=target.name)
+        nodes.connect(session_node, link)
+        graph_ui = open_graph_ui(connection)
+        graph_ui.set_node_width(22)
+        graph_ui.select_node(session_node)
+    with closing(Storage.initialize(target)) as storage:
+        connection = storage.connection()
+        target_node = Nodes(connection).create_node(title="Destination")
+        open_graph_ui(connection).select_node(target_node)
+
+    client = tmux.attach("origin")
+    terminal = tmux.clients[-1]
+    command = shlex.join([sys.executable, str(ROOT / "sloon.py"), "--workspace", str(source)])
+    input_keys(terminal, f"cd {shlex.quote(str(tmp_path))} && {command}\r".encode())
+    window = fmt(tmux, "origin:", "#{window_id}")
+    app, = pane_ids(tmux, window)
+    capture(tmux, app, "1 source.sloon")
+    app_pid = fmt(tmux, app, "#{pane_pid}")
+    input_keys(terminal, b"\r")
+    session, panel = eventually(lambda: viewer(tmux, window))
+    capture(tmux, panel, "LINK-WORKER")
+    original_worker = worker(tmux, session)
+    original_windows = tmux.run("list-windows", "-a", "-F", "#{window_id}")
+    original_panes = pane_ids(tmux, window)
+
+    input_keys(terminal, b"\tl")
+    capture(tmux, app, f"SELECTED NODE  #{link}")
+    input_keys(terminal, b"\r")
+    capture(tmux, app, "2 target workspace.sloon")
+    capture(tmux, app, "Destination")
+    assert fmt(tmux, app, "#{pane_pid}") == app_pid
+    assert tmux.run("list-windows", "-a", "-F", "#{window_id}") == original_windows
+    assert pane_ids(tmux, window) == original_panes
+    assert fmt(tmux, window, "#{pane_id}") == app
+    assert tmux.client_location(client) == "origin:home"
+    assert viewer(tmux, window) == [session, panel]
+    assert worker(tmux, session) == original_worker
+
+    input_keys(terminal, b"1")
+    eventually(lambda: f"SELECTED NODE  #{link}" in tmux.run("capture-pane", "-p", "-t", app))
+    assert worker(tmux, session) == original_worker

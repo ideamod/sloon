@@ -247,3 +247,96 @@ def test_shared_and_external_changes_refresh_only_the_active_view(tmp_path, monk
                 assert reads == [app._tabs[0].graph_ui, app._tabs[1].graph_ui]
 
         asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("absolute", "delegated"), [(False, False), (True, True)])
+def test_sloon_link_activates_target_and_preserves_original_view(
+    tmp_path, monkeypatch, absolute, delegated,
+):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "source.sloon"
+    target = tmp_path / "target workspace.sloon"
+    with closing(Storage.initialize(source)) as home, closing(Storage.initialize(target)) as other:
+        connection = home.connection()
+        nodes = Nodes(connection)
+        graph_ui = open_graph_ui(connection)
+        group = nodes.create_node(type="container", title="Links")
+        if delegated:
+            delegate = nodes.create_node(type="container", title="Delegate", container_id=str(group))
+            fields = {"tags": "execute", "container_id": str(delegate)}
+        else:
+            fields = {"container_id": str(group)}
+        parameter = str(target) if absolute else target.name
+        link = nodes.create_node(
+            type="sloon-link", title="Open target", param=f"  {parameter}\n", **fields,
+        )
+        selection = delegate if delegated else link
+        graph_ui.set_active_container_id(str(group))
+        graph_ui.select_node(selection)
+        other_connection = other.connection()
+        target_node = Nodes(other_connection).create_node(title="Target")
+        open_graph_ui(other_connection).select_node(target_node)
+        app = SloonApp(nodes, graph_ui, source, connection)
+
+        async def exercise():
+            async with app.run_test() as pilot:
+                original = app._active_tab
+                await pilot.press("enter")
+                assert len(app._tabs) == 2
+                assert app._active_tab.workspace.path == target
+                assert app._active_tab.navigation == ("", target_node)
+                assert "2 target workspace.sloon" in tab_labels(app).plain
+                assert app._tabs[0] is original
+                await pilot.press("1")
+                assert app._active_tab is original
+                assert app._active_tab.navigation == (str(group), selection)
+                assert nodes.get(link, "param") == f"  {parameter}\n"
+
+        asyncio.run(exercise())
+
+
+def test_sloon_link_errors_and_tab_limit_leave_existing_tabs_intact(tmp_path):
+    source = tmp_path / "source.sloon"
+    invalid_sqlite = tmp_path / "invalid.sloon"
+    invalid_sqlite.mkdir()
+    (invalid_sqlite / "workspace.db").write_text("invalid SQLite file")
+    with closing(Storage.initialize(source)) as storage:
+        connection = storage.connection()
+        nodes = Nodes(connection)
+        graph_ui = open_graph_ui(connection)
+        link = nodes.create_node(type="sloon-link", title="Workspace link")
+        graph_ui.select_node(link)
+        app = SloonApp(nodes, graph_ui, source, connection)
+
+        async def exercise():
+            async with app.run_test() as pilot:
+                status = app.query_one("#status", Static)
+                original = app._active_tab
+                failures = {
+                    "": "param must contain a .sloon path",
+                    "wrong.txt": "param must contain a .sloon path",
+                    str(tmp_path / "missing.sloon"): "storage directory does not exist",
+                    str(tmp_path / ".hidden.sloon"): "must name a non-hidden .sloon directory",
+                    str(invalid_sqlite): "workspace database is not valid SQLite",
+                }
+                for parameter, error in failures.items():
+                    nodes.set(link, "param", parameter)
+                    await pilot.press("enter")
+                    assert status.content.startswith("Execution failed")
+                    assert error in status.content
+                    assert app._tabs == [original]
+                    assert app._active_tab is original
+
+                nodes.set(link, "param", str(source))
+                for _ in range(8):
+                    await pilot.press("enter")
+                tabs = app._tabs.copy()
+                active = app._active_tab
+                assert len(tabs) == 9
+                await pilot.press("enter")
+                assert "Cannot open more than 9 tabs" in status.content
+                assert status.content.startswith("Execution failed")
+                assert app._tabs == tabs
+                assert app._active_tab is active
+
+        asyncio.run(exercise())

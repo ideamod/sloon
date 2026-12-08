@@ -72,12 +72,6 @@ def _open_tab(workspace: _Workspace, source: _Tab | None = None) -> _Tab:
     return _Tab(workspace, graph_ui)
 
 
-def _open_control(tab: _Tab) -> ControlAPI:
-    return open_control(
-        tab.workspace.nodes, tab.graph_ui, resolve_node_type, workspace_path=tab.workspace.path,
-    )
-
-
 def _open_visualization(tab: _Tab) -> VisualizationAPI:
     return open_visualization(
         tab.workspace.nodes, tab.graph_ui, resolve_node_type, workspace_path=tab.workspace.path,
@@ -120,7 +114,7 @@ class SloonApp(ControlApp):
     ) -> None:
         workspace = _Workspace(workspace_path.resolve(), nodes, graph_ui, connection)
         tab = _open_tab(workspace)
-        super().__init__(_open_control(tab))
+        super().__init__(self._open_control(tab))
         self._workspaces = {workspace.path: workspace}
         self._tabs = [tab]
         self._active_index = 0
@@ -131,6 +125,12 @@ class SloonApp(ControlApp):
     @property
     def _active_tab(self) -> _Tab:
         return self._tabs[self._active_index]
+
+    def _open_control(self, tab: _Tab) -> ControlAPI:
+        return open_control(
+            tab.workspace.nodes, tab.graph_ui, resolve_node_type,
+            workspace_path=tab.workspace.path, open_workspace_tab=self._new_tab,
+        )
 
     def compose(self) -> ComposeResult:
         with HorizontalScroll(id="tab-bar", can_focus=False, can_focus_children=False):
@@ -198,41 +198,38 @@ class SloonApp(ControlApp):
         command = parts[0] if parts else ""
         argument = parts[1].strip() if len(parts) == 2 else ""
         if command == "tabnew":
-            self._new_tab(argument)
+            try:
+                self._new_tab(Path(argument) if argument else None)
+            except (ValueError, OSError, RuntimeError, NodesError, sqlite3.Error) as error:
+                self._show_status(f"Could not open tab: {error}")
         elif command == "tabclose" and not argument:
             self._close_tab()
         else:
             super()._run_command(value)
 
-    def _new_tab(self, argument: str) -> None:
+    def _new_tab(self, path: Path | None = None) -> None:
         if len(self._tabs) >= _MAX_TABS:
-            self._show_status(f"Cannot open more than {_MAX_TABS} tabs")
-            return
+            raise ValueError(f"Cannot open more than {_MAX_TABS} tabs")
 
         active = self._active_tab
         with ExitStack() as cleanup:
-            try:
-                workspace = active.workspace
-                if argument:
-                    path = workspace_path(Path(argument).expanduser())
-                    resolved = path.resolve()
-                    workspace = self._workspaces.get(resolved)
-                    if workspace is None:
-                        storage = Storage.open(path)
-                        cleanup.callback(storage.close)
-                        connection = storage.connection()
-                        workspace = _Workspace(
-                            resolved, Nodes(connection), open_graph_ui(connection), connection, storage,
-                        )
-                tab = _open_tab(workspace, source=None if argument else active)
-                if not argument:
-                    tab.scroll_position = self._graph.scroll_position
-                revision = self._read_revision(tab)
-                visualization = _open_visualization(tab)
-            except (ValueError, OSError, RuntimeError, NodesError, sqlite3.Error) as error:
-                self._show_status(f"Could not open tab: {error}")
-                return
-
+            workspace = active.workspace
+            if path is not None:
+                path = workspace_path(path.expanduser())
+                resolved = path.resolve()
+                workspace = self._workspaces.get(resolved)
+                if workspace is None:
+                    storage = Storage.open(path)
+                    cleanup.callback(storage.close)
+                    connection = storage.connection()
+                    workspace = _Workspace(
+                        resolved, Nodes(connection), open_graph_ui(connection), connection, storage,
+                    )
+            tab = _open_tab(workspace, source=active if path is None else None)
+            if path is None:
+                tab.scroll_position = self._graph.scroll_position
+            revision = self._read_revision(tab)
+            visualization = _open_visualization(tab)
             self._workspaces[workspace.path] = workspace
             self._tabs.append(tab)
             cleanup.pop_all()
@@ -261,7 +258,7 @@ class SloonApp(ControlApp):
         self._active_tab.scroll_position = self._graph.scroll_position
         self._active_index = index
         tab = self._active_tab
-        self._control = _open_control(tab)
+        self._control = self._open_control(tab)
         visualization.create_viewport(
             viewport=self._graph, scroll_position=tab.scroll_position, reveal_on_resize=False,
         )
