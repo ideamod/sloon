@@ -18,10 +18,10 @@ dimensions, collapse state, and ID visibility.
 In normal mode, 1 through 9 activate tabs by their current positions.
 Unavailable and already active positions are no-ops. The shortcuts do not
 apply to command input, search, property editing, or the session switcher.
-A one-row tab bar above the graph lists positions, workspace names and active
-container titles and highlights the active tab. Labels reflect navigation and
-local or external title changes. The application timer checks revisions for
-workspaces with visible container labels and reads their titles when changed.
+A one-row tab bar above the graph highlights the active tab. Each label uses
+``position:workspace`` with the final ``.sloon`` suffix removed from the
+workspace name. A literal `` | `` separates adjacent labels. Labels depend
+only on tab position and workspace name.
 
 The command ``:tabnew`` opens and activates an independent copy of the active
 view, including its scroll position. ``:tabnew <path>`` opens and activates a

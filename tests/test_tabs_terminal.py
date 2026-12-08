@@ -33,7 +33,7 @@ def test_tabs_keep_workers_global_and_target_execution_by_workspace(tmux, tmp_pa
     input_keys(terminal, f"cd {shlex.quote(str(ROOT))} && {command}\r".encode())
     window = fmt(tmux, "origin:", "#{window_id}")
     app, = pane_ids(tmux, window)
-    capture(tmux, app, "1 home.sloon")
+    capture(tmux, app, "1:home")
 
     def enter_command(value):
         input_keys(terminal, b":")
@@ -41,7 +41,7 @@ def test_tabs_keep_workers_global_and_target_execution_by_workspace(tmux, tmp_pa
         input_keys(terminal, value.encode() + b"\r")
 
     enter_command(f"tabnew {other}")
-    capture(tmux, app, "2 remote work.sloon")
+    capture(tmux, app, "1:home | 2:remote work")
     capture(tmux, app, "REMOTE work")
     assert pane_ids(tmux, window) == [app]
     assert fmt(tmux, window, "#{pane_id}") == app
@@ -53,14 +53,14 @@ def test_tabs_keep_workers_global_and_target_execution_by_workspace(tmux, tmp_pa
     assert fmt(tmux, window, "#{pane_id}") == app
 
     enter_command("tabclose")
-    eventually(lambda: "2 remote work.sloon" not in tmux.run("capture-pane", "-p", "-t", app))
+    eventually(lambda: "2:remote work" not in tmux.run("capture-pane", "-p", "-t", app))
     capture(tmux, app, "LOCAL worker")
     assert viewer(tmux, window) == [session, panel]
     assert worker(tmux, session) == remote
     assert fmt(tmux, window, "#{pane_id}") == app
 
     enter_command("tabnew")
-    capture(tmux, app, "2 home.sloon")
+    capture(tmux, app, "1:home | 2:home")
     input_keys(terminal, b"1")
     assert viewer(tmux, window) == [session, panel]
     assert worker(tmux, session) == remote
@@ -79,12 +79,12 @@ def test_tabs_keep_workers_global_and_target_execution_by_workspace(tmux, tmp_pa
     capture(tmux, app, "Esc Close")
     input_keys(terminal, b"\x1b")
     eventually(lambda: "Esc Close" not in tmux.run("capture-pane", "-p", "-t", app))
-    capture(tmux, app, "2 home.sloon")
+    capture(tmux, app, "1:home | 2:home")
     assert viewer(tmux, window) == [session, panel]
     assert worker(tmux, session) == local
 
     enter_command(f"tabnew {other}")
-    capture(tmux, app, "3 remote work.sloon")
+    capture(tmux, app, "1:home | 2:home | 3:remote work")
     enter_command("kill")
     remote_window = remote.split()[0]
     eventually(lambda: remote_window not in tmux.windows())
@@ -129,7 +129,7 @@ def test_sloon_link_opens_tab_in_same_application_with_worker_displayed(tmux, tm
     input_keys(terminal, f"cd {shlex.quote(str(tmp_path))} && {command}\r".encode())
     window = fmt(tmux, "origin:", "#{window_id}")
     app, = pane_ids(tmux, window)
-    capture(tmux, app, "1 source.sloon")
+    capture(tmux, app, "1:source")
     app_pid = fmt(tmux, app, "#{pane_pid}")
     input_keys(terminal, b"\r")
     session, panel = eventually(lambda: viewer(tmux, window))
@@ -141,7 +141,7 @@ def test_sloon_link_opens_tab_in_same_application_with_worker_displayed(tmux, tm
     input_keys(terminal, b"\tl")
     capture(tmux, app, f"SELECTED NODE  #{link}")
     input_keys(terminal, b"\r")
-    capture(tmux, app, "2 target workspace.sloon")
+    capture(tmux, app, "1:source | 2:target workspace")
     capture(tmux, app, "Destination")
     assert fmt(tmux, app, "#{pane_pid}") == app_pid
     assert tmux.run("list-windows", "-a", "-F", "#{window_id}") == original_windows

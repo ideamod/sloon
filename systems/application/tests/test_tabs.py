@@ -51,9 +51,12 @@ def test_independent_container_selection_scroll_and_sidebar(tmp_path):
                 assert viewport.scroll_position == (25, 16)
                 await command(pilot, "tabnew")
                 assert len(app.query(GraphViewport)) == 1
-                assert tab_labels(app).plain.strip() == "1 home.sloon  2 home.sloon"
-                assert str(tab_labels(app).spans[0].style) == "reverse bold"
-                assert tab_labels(app).spans[0].start == tab_labels(app).plain.index(" 2 home.sloon")
+                labels = tab_labels(app)
+                assert labels.plain == "1:home | 2:home"
+                assert app.query_one("#tab-bar").size.height == 1
+                active, = labels.spans
+                assert str(active.style) == "reverse bold"
+                assert labels.plain[active.start:active.end] == "2:home"
                 assert (viewport.scroll_x, viewport.scroll_y) == (25, 16)
                 assert app._tabs[0].workspace is app._tabs[1].workspace
                 assert app._active_tab.navigation == ("", group)
@@ -61,7 +64,7 @@ def test_independent_container_selection_scroll_and_sidebar(tmp_path):
                 await pilot.press("tab", "g", "l")
                 assert sidebar.display
                 assert app._active_tab.navigation == (str(group), member)
-                assert "2 home.sloon / Group" in tab_labels(app).plain
+                assert tab_labels(app) == labels
                 assert f"SELECTED NODE  #{member}" in details.content.plain
 
                 await pilot.press("1")
@@ -87,7 +90,7 @@ def test_independent_container_selection_scroll_and_sidebar(tmp_path):
                 assert app._active_tab.navigation == ("", far)
                 await command(pilot, "tabclose")
                 assert app._active_tab.navigation == (str(group), member)
-                assert tab_labels(app).plain.strip() == "1 home.sloon / Group"
+                assert tab_labels(app).plain == "1:home"
                 await command(pilot, "tabclose")
                 assert len(app._tabs) == 1
                 assert app._active_tab.navigation == (str(group), member)
@@ -158,7 +161,7 @@ def test_workspace_paths_limit_close_and_keyboard_modes(tmp_path, monkeypatch):
                 await pilot.press("1")
                 other_nodes.set(other_group, "title", "Renamed remote group")
                 await pilot.pause(0.25)
-                assert "Renamed remote group" in tab_labels(app).plain
+                assert tab_labels(app).plain == "1:home | 2:other workspace"
                 assert "Home" in app._graph._canvas.render().plain
                 await pilot.press("2")
 
@@ -179,7 +182,7 @@ def test_workspace_paths_limit_close_and_keyboard_modes(tmp_path, monkeypatch):
                 await command(pilot, "tabclose")
                 assert len(app._tabs) == 8
                 assert app._active_index == 0
-                assert "9 home.sloon" not in tab_labels(app).plain
+                assert "9:home" not in tab_labels(app).plain
 
         asyncio.run(exercise())
 
@@ -233,7 +236,7 @@ def test_shared_and_external_changes_refresh_only_the_active_view(tmp_path, monk
                     external_ui.set_node_height(2)
                 await pilot.pause(0.25)
                 assert reads == [app._tabs[0].graph_ui]
-                assert tab_labels(app).plain.count("/ Renamed") == 2
+                assert tab_labels(app).plain == "1:shared | 2:shared"
                 snapshot = app._graph._canvas._snapshot
                 assert set(snapshot.nodes) == {first, third}
                 assert snapshot.edges == ((first, third),)
@@ -285,7 +288,7 @@ def test_sloon_link_activates_target_and_preserves_original_view(
                 assert len(app._tabs) == 2
                 assert app._active_tab.workspace.path == target
                 assert app._active_tab.navigation == ("", target_node)
-                assert "2 target workspace.sloon" in tab_labels(app).plain
+                assert tab_labels(app).plain == "1:source | 2:target workspace"
                 assert app._tabs[0] is original
                 await pilot.press("1")
                 assert app._active_tab is original

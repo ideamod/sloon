@@ -39,7 +39,6 @@ class _Workspace:
     graph_ui: GraphUIAPI
     connection: sqlite3.Connection
     storage: Storage | None = None
-    label_revision: _DatabaseRevision | None = None
 
     def read_revision(self) -> _DatabaseRevision:
         external, = self.connection.execute("PRAGMA data_version").fetchone()
@@ -55,7 +54,6 @@ class _Tab:
     workspace: _Workspace
     graph_ui: GraphUIAPI
     scroll_position: tuple[float, float] | None = None
-    container_title: str = ""
 
     @property
     def navigation(self) -> tuple[str, int | None]:
@@ -144,7 +142,6 @@ class SloonApp(ControlApp):
 
     def on_mount(self) -> None:
         self.screen.styles.background = self._graph.background_color
-        self._update_tab_titles(self._active_tab.workspace, self._revision[0])
         self._render_tab_bar()
         self.set_interval(0.1, self._refresh_workspace)
 
@@ -263,56 +260,19 @@ class SloonApp(ControlApp):
             viewport=self._graph, scroll_position=tab.scroll_position, reveal_on_resize=False,
         )
         self._revision = revision
-        self._update_tab_titles(tab.workspace, revision[0])
         self._render_tab_bar()
         self._refresh_selected_node_info()
-
-    def _update_tab_titles(self, workspace: _Workspace, revision: _DatabaseRevision) -> None:
-        workspace.label_revision = revision
-        for tab in self._tabs:
-            if tab.workspace is not workspace:
-                continue
-            container_id = tab.graph_ui.get_active_container_id()
-            tab.container_title = ""
-            if not container_id:
-                continue
-            try:
-                node_id = int(container_id)
-                if str(node_id) != container_id:
-                    continue
-                properties = workspace.nodes.get_many([node_id], ["type", "title"])[node_id]
-            except (NodesError, ValueError, sqlite3.Error):
-                continue
-            if properties.get("type") == "container":
-                title = " ".join(properties.get("title", "").split())
-                tab.container_title = title or f"#{node_id}"
-
-    def _refresh_inactive_tab_titles(self, active: _Workspace) -> bool:
-        workspaces = {
-            tab.workspace for tab in self._tabs
-            if tab.workspace is not active and tab.graph_ui.get_active_container_id()
-        }
-        changed = False
-        for workspace in workspaces:
-            try:
-                revision = workspace.read_revision()
-            except sqlite3.OperationalError:
-                continue
-            if revision != workspace.label_revision:
-                self._update_tab_titles(workspace, revision)
-                changed = True
-        return changed
 
     def _render_tab_bar(self) -> None:
         labels = Text(no_wrap=True, end="")
         for index, tab in enumerate(self._tabs):
-            workspace_name = " ".join(tab.workspace.path.name.split())
-            label = f" {index + 1} {workspace_name}"
-            if tab.container_title:
-                label += f" / {tab.container_title}"
+            if index:
+                labels.append(" | ")
+            workspace_name = " ".join(tab.workspace.path.name.removesuffix(".sloon").split())
+            label = f"{index + 1}:{workspace_name}"
             active = index == self._active_index
             position = labels.cell_len if active else 0
-            labels.append(f"{label} ", style="reverse bold" if active else None)
+            labels.append(label, style="reverse bold" if active else None)
             if active:
                 self._active_label = Region(position, 0, labels.cell_len - position, 1)
         widget = self.query_one("#tab-labels", Static)
@@ -346,24 +306,18 @@ class SloonApp(ControlApp):
         if not self.screen_stack or self.screen.is_modal:
             return
         tab = self._active_tab
-        titles_changed = self._refresh_inactive_tab_titles(tab.workspace)
         try:
             revision = self._read_revision(tab)
         except sqlite3.OperationalError:
             revision = self._revision
         if revision != self._revision:
-            database_revision, navigation = revision
-            old_database_revision, old_navigation = self._revision
+            navigation = revision[1]
+            old_navigation = self._revision[1]
             if self._graph.refresh_graph(reveal_selection=navigation != old_navigation):
                 self._revision = revision
-            if database_revision != old_database_revision or navigation[0] != old_navigation[0]:
-                self._update_tab_titles(tab.workspace, database_revision)
-                titles_changed = True
             self._refresh_selected_node_info()
             if self._input_mode == "select":
                 self._update_search(self._search_query)
-        if titles_changed:
-            self._render_tab_bar()
 
     def _on_control_status(self, status: str, severity: str) -> None:
         self._refresh_workspace()
