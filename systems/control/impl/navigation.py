@@ -535,6 +535,57 @@ class _Control:
         self._graph_ui.set_node_width(width)
         return True
 
+    def _selected_column(self) -> tuple[str, str, int, int] | None:
+        selected = self._graph_ui.get_selected_node()
+        if selected is None:
+            return None
+        members, container_id = self._active_members()
+        if selected not in members:
+            return None
+        layout_id = self._graph_ui.get_container_layout(container_id)
+        if layout_id == "free":
+            column, _ = _free_cell(self._nodes.get_all(selected)) or (0, 0)
+            return container_id, layout_id, column, 8
+
+        projection = self._projection(members, self._member_edges(members))
+        if selected not in projection.nodes:
+            return None
+        layout = calculate_mind_map_layout(projection.visible_forest).layout
+        column = next(
+            placement.column for component in layout.components
+            for placement in component.placements if placement.node_id == selected
+        )
+        has_indicator = any(
+            node in projection.collapsed_branch_ids
+            for component in layout.components if column < len(component.columns)
+            for node in component.columns[column]
+        )
+        return container_id, layout_id, column, 6 if has_indicator else 3
+
+    def set_selected_column_width(self, width: int | None) -> bool:
+        if width is not None and (type(width) is not int or width < 3):
+            return False
+        with self._nodes.transaction():
+            selected = self._selected_column()
+            if selected is None:
+                return False
+            container_id, layout_id, column, _ = selected
+            self._graph_ui.set_column_width(container_id, layout_id, column, width)
+        return True
+
+    def adjust_selected_column_width(self, delta: int) -> int | None:
+        with self._nodes.transaction():
+            selected = self._selected_column()
+            if selected is None:
+                return None
+            container_id, layout_id, column, minimum = selected
+            widths = self._graph_ui.get_column_widths(container_id, layout_id)
+            current = max(minimum, widths.get(column, self._graph_ui.get_node_width()))
+            width = max(minimum, current + delta)
+            if width != current:
+                self._graph_ui.set_column_width(container_id, layout_id, column, width)
+            return width
+
     def set_node_height(self, height: int) -> bool:
         if type(height) is not int or height < 1:
             return False

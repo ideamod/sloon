@@ -12,6 +12,13 @@ SQLite table:
     - container_id BLOB NOT NULL PRIMARY KEY
     - layout_id TEXT NOT NULL, constrained to "mind-map" or "free"
 
+- graph_ui_column_widths
+    - container_id BLOB NOT NULL
+    - layout_id TEXT NOT NULL, constrained to "mind-map" or "free"
+    - column_key TEXT NOT NULL, canonical decimal logical column
+    - width INTEGER NOT NULL, at least 3
+    - PRIMARY KEY (container_id, layout_id, column_key)
+
 Parameters:
 - SELECTED_NODE stores the currently selected node ID.
 - ACTIVE_CONTAINER_ID stores the exact UTF-8 bytes of the active container ID
@@ -41,6 +48,13 @@ The key is the exact UTF-8 bytes of the textual container ID, with an empty
 key for the root graph. An absent row or table defaults to "mind-map". Each
 container is looked up independently. The first layout write creates the
 table and persists the setting in one transaction.
+
+Each row in graph_ui_column_widths overrides one column in the exact workspace
+root or container and layout. The container key is encoded as for layout
+settings. There is no inheritance. An absent row uses NODE_WIDTH and rows
+remain available if their column is temporarily empty. Legacy workspaces
+with no width table have no overrides. The first override creates the table
+and setting in one transaction.
 
 Graph UI tables are independent of the graph's node table and its lifecycle.
 """

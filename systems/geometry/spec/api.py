@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from typing import Protocol
 
 from systems.mind_map.logical_layout.spec.schema import MindMapLogicalLayout
@@ -25,6 +26,8 @@ def calculate_geometry(
     row_gap: int = 0,
     component_gap: int = 1,
     node_width: int = 12,
+    *,
+    column_widths: Mapping[int, int] | None = None,
 ) -> GeometryAPI:
     """Calculate physical geometry from a logical layout.
 
@@ -34,9 +37,10 @@ def calculate_geometry(
         - All coordinates and dimensions are non-negative integers.
         - Every node must have a Size with positive width and height.
         - Reject missing or extra node sizes.
-        - Every node rectangle has the configured node_width, defaulting to
-          12 characters.
-          Supplied widths are validated but do not affect placement.
+        - Each column uses its supplied occupied width or the configured
+          node_width (default 12). All rectangles in the column use that
+          width. Earlier occupied column widths contribute to its X position.
+          Supplied Size widths are validated and do not determine placement.
         - All components share the same column X positions.
         - Within each component, nodes in the same logical row in
           different columns share the same Y coordinate.
@@ -64,6 +68,7 @@ def calculate_geometry(
           node placement and component structure when constructing the snapshot.
         - Gaps must be non-negative integers.
         - node_width must be an integer of at least 3.
+        - Column width overrides map integer columns to integers of at least 3.
         - Sizes must contain exactly the nodes in the layout.
         - Every size must have positive integer dimensions.
         - Invalid input raises ValueError.

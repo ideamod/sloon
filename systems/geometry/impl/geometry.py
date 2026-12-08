@@ -47,6 +47,8 @@ def calculate_geometry(
     row_gap: int = 0,
     component_gap: int = 1,
     node_width: int = NODE_WIDTH,
+    *,
+    column_widths: Mapping[int, int] | None = None,
 ) -> GeometryAPI:
     _validate_gap("column_gap", column_gap)
     _validate_gap("row_gap", row_gap)
@@ -57,12 +59,20 @@ def calculate_geometry(
         raise ValueError("layout must be a MindMapLogicalLayout")
     _validate_sizes(layout.node_ids, sizes)
 
+    if column_widths is None:
+        column_widths = {}
+    if not isinstance(column_widths, Mapping) or any(
+        type(column) is not int or type(width) is not int or width < 3
+        for column, width in column_widths.items()
+    ):
+        raise ValueError("column_widths must map integer columns to widths of at least 3")
+
     column_x: dict[int, int] = {}
     first_column = next(iter(layout.occupied_columns), 0)
     preceding_width = 0
     for column in layout.occupied_columns:
         column_x[column] = preceding_width + (column - first_column) * column_gap
-        preceding_width += node_width
+        preceding_width += column_widths.get(column, node_width)
 
     rectangles: dict[int, Rect] = {}
     component_y = 0
@@ -82,7 +92,7 @@ def calculate_geometry(
             rectangles[placement.node_id] = Rect(
                 x=column_x[placement.column],
                 y=row_y[placement.row],
-                width=node_width,
+                width=column_widths.get(placement.column, node_width),
                 height=sizes[placement.node_id].height,
             )
 

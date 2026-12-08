@@ -214,9 +214,11 @@ class VisualizationAPI(Protocol):
 
         The visible main rectangle is exactly ``node_width`` terminal cells
         wide and ``node_height + 2`` rows high: one top border, exactly
-        ``node_height`` interior text rows, and one bottom border. All nodes in
-        a snapshot use the same main-rectangle dimensions regardless of
-        whether their title is empty, short, or truncated.
+        ``node_height`` interior text rows, and one bottom border. In this
+        rendering description, ``node_width`` is the effective body width of
+        the node's logical column. Use the exact active container and layout's
+        custom width where present and the workspace default elsewhere. All
+        nodes in a column use the same width regardless of title length.
 
         A visible collapsed node displays an internal indicator only when it
         has at least one display-tree child. The indicator
@@ -246,9 +248,11 @@ class VisualizationAPI(Protocol):
         Its external width and height are unchanged. Expanded nodes and
         collapsed leaves use the ordinary rectangle without a separator. A
         collapsed indicator requires ``node_width >= 6`` so at least one title
-        cell remains. A smaller width is invalid for that display snapshot and
-        raises ``ValueError`` during opening or explicit refresh; polling keeps
-        the last valid snapshot. Mind Map keeps the configured width.
+        cell remains. A custom width is raised to six for the entire column
+        while it includes an indicator. A smaller workspace default without
+        an override remains invalid for a column with an indicator. Opening or
+        explicit refresh raises ``ValueError``, and polling keeps the last
+        valid snapshot.
 
         Title text is rendered literally; Rich markup has no special
         meaning. Before wrapping, every explicit line-break sequence is
@@ -291,8 +295,8 @@ class VisualizationAPI(Protocol):
             id_y = rect.y + node_height + 2
 
         With IDs enabled, the occupied envelope is ``node_height + 3`` rows high. Its width is
-        shared by all nodes and is large enough for both the main rectangle and
-        every complete ID. Consequently, an ID wider than the main rectangle
+        shared within each column and is large enough for both that column's
+        main rectangle and every complete visible ID. Consequently, an ID wider than the main rectangle
         extends to its left while retaining the common right edge, entirely
         within the envelope. Geometry places only these envelopes; it has no
         responsibility for title wrapping, main-rectangle layout, or ID
@@ -322,9 +326,9 @@ class VisualizationAPI(Protocol):
         and omission marks for rendering. Geometry converts the layout to
         physical rectangles.
         Visualization reads titles for the returned nodes. Mind Map Projection
-        owns visibility traversal. Collapse does not change occupied node sizes;
-        collapsed and expanded nodes with the same ID-visibility setting have
-        identical Geometry dimensions.
+        owns visibility traversal. A collapsed indicator can raise the
+        effective width of a custom column to its six-cell minimum. Node
+        height and ID row reservation remain independent of expansion state.
 
         In ``free`` mode, scope the graph to the immediate members of the
         active container. Read their ``free_x`` and ``free_y`` properties and
@@ -344,10 +348,13 @@ class VisualizationAPI(Protocol):
         display. Reserve one separator row in the canvas background whether
         IDs are shown or hidden. An enabled ID is right-aligned in that row
         and uses the selected or normal text styling. The shared envelope
-        width fits the body and every immediate member's complete ID,
-        including occupants hidden behind another node.
-        Use one envelope per logical cell, including empty cells, with four
-        terminal columns between adjacent envelopes.
+        width in each column fits its body and every immediate member's
+        complete ID, including occupants hidden behind another node. Look up
+        overrides by the original signed free_x coordinate. Use one envelope
+        per logical cell, including empty cells, with four terminal columns
+        between adjacent envelopes. Sum the widths of earlier columns when
+        placing each normalized column, including custom widths of empty
+        columns within the displayed span.
 
         On the first body row, place the type symbol at offset 1 and the
         title at offset 3. Align every wrapped title row at the same offset,
@@ -437,8 +444,9 @@ class VisualizationAPI(Protocol):
         recalculates placement as needed when the active graph, collapse state,
         or node weights change the visible forest. It redraws omission marks,
         selection, border style, status indicator, collapsed-node indicator,
-        and title text. Geometry is recalculated when the forest, node width,
-        node height, or ID visibility changes. Title changes alone leave the
+        and title text. Geometry is recalculated when the forest, default or
+        custom column widths, node height, or ID visibility changes. Changes
+        in width leave the logical layout and selection intact. Title changes alone leave the
         fixed occupied size unchanged.
 
         In ``free`` mode, the viewer calculates placement from current

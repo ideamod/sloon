@@ -37,10 +37,26 @@ CREATE TABLE IF NOT EXISTS graph_ui_container_layouts (
 """
 
 
+_CREATE_COLUMN_WIDTHS = """
+CREATE TABLE IF NOT EXISTS graph_ui_column_widths (
+    container_id BLOB NOT NULL,
+    layout_id TEXT NOT NULL CHECK (layout_id IN ('mind-map', 'free')),
+    column_key TEXT NOT NULL,
+    width INTEGER NOT NULL CHECK (width >= 3),
+    PRIMARY KEY (container_id, layout_id, column_key)
+)
+"""
+
+
 def _encode_container_id(container_id: str) -> bytes:
     if not isinstance(container_id, str):
         raise ValueError("container ID must be a string")
     return container_id.encode("utf-8")
+
+
+def _validate_layout_id(layout_id: str) -> None:
+    if not isinstance(layout_id, str) or layout_id not in ("mind-map", "free"):
+        raise ValueError("layout ID must be 'mind-map' or 'free'")
 
 
 class _GraphUI:
@@ -103,8 +119,7 @@ class _GraphUI:
 
     def set_container_layout(self, container_id: str, layout_id: str) -> None:
         encoded = _encode_container_id(container_id)
-        if not isinstance(layout_id, str) or layout_id not in ("mind-map", "free"):
-            raise ValueError("layout ID must be 'mind-map' or 'free'")
+        _validate_layout_id(layout_id)
         self._connection.execute("SAVEPOINT graph_ui_layout_write")
         try:
             self._connection.execute(_CREATE_CONTAINER_LAYOUTS)
@@ -138,6 +153,62 @@ class _GraphUI:
         )
         if not transaction_was_active:
             self._connection.commit()
+
+    def get_column_widths(self, container_id: str, layout_id: str) -> dict[int, int]:
+        encoded = _encode_container_id(container_id)
+        _validate_layout_id(layout_id)
+        try:
+            rows = self._connection.execute(
+                "SELECT column_key, width FROM graph_ui_column_widths "
+                "WHERE container_id = ? AND layout_id = ?",
+                (encoded, layout_id),
+            ).fetchall()
+        except sqlite3.OperationalError as error:
+            if str(error) != "no such table: graph_ui_column_widths":
+                raise
+            return {}
+        return {int(column): width for column, width in rows}
+
+    def set_column_width(
+        self, container_id: str, layout_id: str, column: int, width: int | None,
+    ) -> None:
+        encoded = _encode_container_id(container_id)
+        _validate_layout_id(layout_id)
+        if type(column) is not int:
+            raise ValueError("column must be an integer")
+        if width is not None and (type(width) is not int or width < 3):
+            raise ValueError("column width must be an integer of at least 3")
+        key = (encoded, layout_id, str(column))
+        if width is None:
+            transaction_was_active = self._connection.in_transaction
+            try:
+                self._connection.execute(
+                    "DELETE FROM graph_ui_column_widths "
+                    "WHERE container_id = ? AND layout_id = ? AND column_key = ?",
+                    key,
+                )
+            except sqlite3.OperationalError as error:
+                if str(error) != "no such table: graph_ui_column_widths":
+                    raise
+                return
+            if not transaction_was_active:
+                self._connection.commit()
+            return
+
+        self._connection.execute("SAVEPOINT graph_ui_column_width_write")
+        try:
+            self._connection.execute(_CREATE_COLUMN_WIDTHS)
+            self._connection.execute(
+                "INSERT INTO graph_ui_column_widths (container_id, layout_id, column_key, width) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT (container_id, layout_id, column_key) "
+                "DO UPDATE SET width = excluded.width",
+                (*key, width),
+            )
+            self._connection.execute("RELEASE graph_ui_column_width_write")
+        except BaseException:
+            self._connection.execute("ROLLBACK TO graph_ui_column_width_write")
+            self._connection.execute("RELEASE graph_ui_column_width_write")
+            raise
 
     def get_node_height(self) -> int:
         row = self._connection.execute(

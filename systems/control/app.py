@@ -34,6 +34,8 @@ class ControlApp(App[None]):
         Binding("down", "search_next", show=False, priority=True),
         Binding("left", "arrow_left", show=False),
         Binding("right", "arrow_right", show=False),
+        Binding("alt+left", "adjust_column_width(-1)", show=False),
+        Binding("alt+right", "adjust_column_width(1)", show=False),
         Binding("a", "create_node", "New node"),
         Binding("o", "create_output", "New output"),
         Binding("i", "create_input", "New input"),
@@ -212,7 +214,7 @@ class ControlApp(App[None]):
             "command",
             "type <value> | title [value] | status <value> | note | "
             "tags | agent_input | weight | h_weight | param [value] | color [value] | delete (d) | connect <id> | "
-            "disconnect [id] | layout <mind-map|free> | w<cells> | h<rows> | kill | id",
+            "disconnect [id] | layout <mind-map|free> | w<cells> | wc[<cells>] | h<rows> | kill | id",
         )
 
     def action_start_title(self) -> None:
@@ -285,6 +287,12 @@ class ControlApp(App[None]):
     def action_arrow_right(self) -> None:
         if self._input_mode is None:
             self._handle_arrow(Direction.RIGHT)
+
+    def action_adjust_column_width(self, delta: int) -> None:
+        if self._input_mode is None:
+            width = self._control.adjust_selected_column_width(delta)
+            if width is not None:
+                self._show_status(f"Column width: {width}")
 
     def _handle_arrow(self, direction: Direction) -> None:
         if self._control.get_active_layout() == "free":
@@ -681,6 +689,18 @@ class ControlApp(App[None]):
                 self._show_status("Node height must be at least 1")
             return
 
+        column_width_match = re.fullmatch(r"wc(\d+)?", value)
+        if column_width_match is not None:
+            cells = column_width_match.group(1)
+            width = int(cells) if cells is not None else None
+            if width is not None and width < 3:
+                self._show_status("Column width must be at least 3")
+            elif self._control.set_selected_column_width(width):
+                self._show_status("Column width reset" if width is None else f"Custom column width: {width}")
+            else:
+                self._show_status("No existing node is selected")
+            return
+
         width_match = re.fullmatch(r"w(\d+)", value)
         if width_match is not None:
             width = int(width_match.group(1))
@@ -873,6 +893,7 @@ class ControlApp(App[None]):
             "Invalid ",
             "Node height must",
             "Node width must",
+            "Column width must",
             "Type must",
             "Vim exited",
         )

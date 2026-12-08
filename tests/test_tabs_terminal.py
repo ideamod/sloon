@@ -154,3 +154,39 @@ def test_sloon_link_opens_tab_in_same_application_with_worker_displayed(tmux, tm
     input_keys(terminal, b"1")
     eventually(lambda: f"SELECTED NODE  #{link}" in tmux.run("capture-pane", "-p", "-t", app))
     assert worker(tmux, session) == original_worker
+
+
+def test_column_width_shortcuts_use_actual_terminal_input(tmux, tmp_path):
+    path = tmp_path / "widths.sloon"
+    with closing(Storage.initialize(path)) as storage:
+        connection = storage.connection()
+        nodes = Nodes(connection)
+        node = nodes.create_node(title="Width test")
+        graph_ui = open_graph_ui(connection)
+        graph_ui.select_node(node)
+
+    tmux.attach("origin")
+    terminal = tmux.clients[-1]
+    command = shlex.join([sys.executable, "-m", "sloon", "--workspace", str(path)])
+    input_keys(terminal, f"cd {shlex.quote(str(ROOT))} && {command}\r".encode())
+    window = fmt(tmux, "origin:", "#{window_id}")
+    app, = pane_ids(tmux, window)
+    capture(tmux, app, "Width test")
+
+    with closing(Storage.open(path)) as storage:
+        graph_ui = open_graph_ui(storage.connection())
+        input_keys(terminal, b"\x1b[1;3D")  # Alt+Left
+        eventually(lambda: graph_ui.get_column_widths("", "mind-map") == {0: 11})
+        input_keys(terminal, b"\x1b[1;3C")  # Alt+Right
+        eventually(lambda: graph_ui.get_column_widths("", "mind-map") == {0: 12})
+        assert Nodes(storage.connection()).get_all(node) == {"title": "Width test"}
+
+        input_keys(terminal, b":")
+        capture(tmux, app, "type <value>")
+        input_keys(terminal, b"layout free\r")
+        eventually(lambda: graph_ui.get_container_layout("") == "free")
+        input_keys(terminal, b"\x1b[1;3C")
+        eventually(lambda: graph_ui.get_column_widths("", "free") == {0: 13})
+        input_keys(terminal, b"\x1b[1;3D")
+        eventually(lambda: graph_ui.get_column_widths("", "free") == {0: 12})
+        assert Nodes(storage.connection()).get(node, "free_x") == "0"

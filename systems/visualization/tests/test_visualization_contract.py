@@ -158,6 +158,9 @@ class FakeGraphUI:
     def select_node(self, node_id: int | None) -> None:
         self.selected_node = node_id
 
+    def get_column_widths(self, container_id: str, layout_id: str) -> dict[int, int]:
+        return {}
+
     def get_node_width(self) -> int:
         return self.node_width
 

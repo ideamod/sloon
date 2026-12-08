@@ -86,6 +86,27 @@ class GraphUIContractTests(unittest.TestCase):
                     graph_ui.set_node_width(width)
                 self.assertEqual(graph_ui.get_node_width(), 20)
 
+    def test_column_widths_join_transactions_without_migrating_on_read(self) -> None:
+        graph_ui = open_graph_ui(self.connection)
+        self.connection.execute("PRAGMA query_only=ON")
+        self.assertEqual(graph_ui.get_column_widths("", "mind-map"), {})
+        self.connection.execute("PRAGMA query_only=OFF")
+
+        self.connection.execute("BEGIN")
+        graph_ui.set_column_width("007", "free", -5, 23)
+        self.assertEqual(graph_ui.get_column_widths("007", "free"), {-5: 23})
+        self.assertEqual(graph_ui.get_column_widths("7", "free"), {})
+        self.connection.rollback()
+        self.assertEqual(graph_ui.get_column_widths("007", "free"), {})
+
+        graph_ui.set_column_width("007", "free", -5, 23)
+        for width in (2, 4.5, True):
+            with self.assertRaises(ValueError):
+                graph_ui.set_column_width("007", "free", -5, width)
+        self.assertEqual(graph_ui.get_column_widths("007", "free"), {-5: 23})
+        graph_ui.set_column_width("007", "free", -5, None)
+        self.assertEqual(graph_ui.get_column_widths("007", "free"), {})
+
     def test_invalid_node_heights_do_not_change_persisted_state(self) -> None:
         graph_ui = open_graph_ui(self.connection)
         graph_ui.set_node_height(3)

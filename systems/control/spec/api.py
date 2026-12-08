@@ -29,6 +29,15 @@ Terminal interaction contract:
 - Node dimensions use compact colon commands: ``:w<cells>`` and ``:h<rows>``
   with no whitespace between the command letter and decimal integer. Spaced
   forms such as ``:w 20`` and ``:h 2`` are invalid.
+- ``:wc<cells>`` sets a custom width for the selected node's logical column
+  in the active container and layout. ``:wc`` clears it. Use compact decimal
+  syntax as for ``:w<cells>``. The global width command leaves custom widths
+  intact. With no visible selection, column commands leave state unchanged.
+- In normal navigation mode Alt+Left and Alt+Right decrease or increase the
+  selected column's effective body width by one, bounded by the current
+  layout's rendering minimum. With no visible selection, do nothing. Column
+  commands and shortcuts persist immediately and preserve selection and
+  logical placement. Unmodified arrows keep their existing behavior.
 - ``:status <value>`` submits the value directly through
   ``set_selected_status``. The value must be one of ``none``, ``progress``,
   ``success``, ``warning``, or ``failure``. ``:status`` without a value and
@@ -515,6 +524,24 @@ class ControlAPI(Protocol):
 
         Return True on success, False for invalid input.
         Invalid input must not change the current width.
+        """
+        ...
+
+    def set_selected_column_width(self, width: int | None) -> bool:
+        """Persist a width of at least 3, or clear the selected column with None.
+
+        Return False for invalid widths or when there is no visible selection.
+        Use the active root or container and layout. Preserve navigation and
+        node properties.
+        """
+        ...
+
+    def adjust_selected_column_width(self, delta: int) -> int | None:
+        """Adjust the effective width by delta and return the resulting width.
+
+        Use the selected column's override or the workspace default and
+        respect the rendering minimum. Leave settings intact when already
+        at the minimum and asked to shrink. Return None with no selection.
         """
         ...
 

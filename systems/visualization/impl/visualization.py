@@ -113,6 +113,8 @@ class _Snapshot:
     indicator_nodes: frozenset[int]
     selected_node: int | None
     node_width: int
+    column_widths: dict[int, int]
+    node_widths: dict[int, int]
     node_height: int
     show_node_ids: bool
     titles: Mapping[int, str]
@@ -141,6 +143,7 @@ class _ReadState:
     collision_nodes: frozenset[int]
     selected_node: int | None
     node_width: int
+    column_widths: dict[int, int]
     node_height: int
     show_node_ids: bool
     titles: dict[int, str]
@@ -324,6 +327,7 @@ def _read_dependency_state(
         )
         if projection is None:
             node_width = max(node_width, _COMPACT_MIN_WIDTH)
+        column_widths = graph_ui.get_column_widths(active_id, layout_id)
         show_node_ids = _validate_show_node_ids(graph_ui.get_show_node_ids())
         titles, border_styles, type_symbols, statuses, colors = _read_presentations(
             list(visible_nodes),
@@ -345,6 +349,7 @@ def _read_dependency_state(
         collision_nodes=collision_nodes,
         selected_node=selected_node,
         node_width=node_width,
+        column_widths=column_widths,
         node_height=node_height,
         show_node_ids=show_node_ids,
         titles=titles,
@@ -378,26 +383,31 @@ def _fixed_sizes(
     node_width: int,
     node_height: int,
     show_node_ids: bool,
-    *,
-    compact: bool = False,
 ) -> dict[int, Size]:
     if not nodes:
         return {}
     occupied_width = (
         max(node_width, *(len(str(node)) for node in nodes))
-        if show_node_ids or compact
+        if show_node_ids
         else node_width
     )
-    height_extra = 1 if compact else (3 if show_node_ids else 2)
+    height_extra = 3 if show_node_ids else 2
     size = Size(occupied_width, node_height + height_extra)
     return {node: size for node in nodes}
 
 
-def _display_sizes(state: _ReadState) -> dict[int, Size]:
+def _display_sizes(
+    state: _ReadState, node_widths: Mapping[int, int],
+) -> tuple[Size, dict[int, Size], int]:
     compact = state.projection is None
-    size_nodes = [node.node_id for node in state.free_coordinates] if compact else list(state.nodes)
-    sizes = _fixed_sizes(size_nodes, state.node_width, state.node_height, state.show_node_ids, compact=compact)
-    return {node: sizes[node] for node in state.nodes}
+    ids = (node.node_id for node in state.free_coordinates) if compact else state.nodes
+    id_width = max((len(str(node)) for node in ids), default=0) if compact or state.show_node_ids else 0
+    height = state.node_height + (1 if compact else (3 if state.show_node_ids else 2))
+    default = Size(max(state.node_width, id_width), height)
+    sizes = {node: default for node in state.nodes}
+    for node, width in node_widths.items():
+        sizes[node] = Size(max(width, id_width), height)
+    return default, sizes, id_width
 
 
 def _layout_nodes(logical_layout: MindMapLogicalLayoutAPI) -> list[int]:
@@ -526,7 +536,7 @@ def _wrap_title(title: str, width: int, height: int, *, compact: bool = False) -
 
 def _route_free_edges(
     rectangles: Mapping[int, Rect], edges: tuple[tuple[int, int], ...],
-    node_width: int, node_height: int,
+    node_width: int, node_widths: Mapping[int, int], node_height: int,
 ) -> tuple[EdgeRoute, ...]:
     if not edges:
         return ()
@@ -535,7 +545,8 @@ def _route_free_edges(
     for node, rect in rectangles.items():
         right = rect.x + rect.width - 1
         separator_y = rect.y + node_height
-        bounds[node] = NodeBounds(right - node_width + 1, rect.y, right, separator_y - 1)
+        body_width = node_widths.get(node, node_width)
+        bounds[node] = NodeBounds(right - body_width + 1, rect.y, right, separator_y - 1)
         # IDs occupy only the right-aligned text cells. Reserve those cells
         # even when hidden so toggling the display can reuse routes.
         id_left = right - len(str(node)) + 1
@@ -554,10 +565,49 @@ def _canvas_bounds(width: int, height: int, routes: tuple[EdgeRoute, ...]) -> Re
     return Region(left - 2, top - 1, right - left + 4, bottom - top + 2)
 
 
+def _effective_widths(
+    state: _ReadState, logical_layout: MindMapLogicalLayoutAPI | FreeLogicalLayout,
+    indicator_nodes: frozenset[int],
+) -> tuple[dict[int, int], dict[int, int]]:
+    if isinstance(logical_layout, FreeLogicalLayout):
+        columns = {
+            column: max(width, _COMPACT_MIN_WIDTH)
+            for column, width in state.column_widths.items()
+        }
+        if not columns:
+            return {}, {}
+        visible = set(state.nodes)
+        return columns, {
+            node.node_id: columns[node.x]
+            for node in state.free_coordinates
+            if node.node_id in visible and node.x in columns
+        }
+
+    columns = dict(state.column_widths)
+    if columns or indicator_nodes:
+        for component in logical_layout.layout.components:
+            for placement in component.placements:
+                if placement.node_id not in indicator_nodes:
+                    continue
+                column = placement.column
+                if column in columns:
+                    columns[column] = max(6, columns[column])
+                elif state.node_width < 6:
+                    raise ValueError("node_width must be at least 6 for a collapsed-node indicator")
+    if not columns:
+        return {}, {}
+    return columns, {
+        placement.node_id: columns[placement.column]
+        for component in logical_layout.layout.components
+        for placement in component.placements
+        if placement.column in columns
+    }
+
+
 def _make_snapshot(
     state: _ReadState,
     logical_layout: MindMapLogicalLayoutAPI | FreeLogicalLayout,
-    geometry: GeometryAPI,
+    geometry: GeometryAPI | None,
     previous: _Snapshot | None = None,
 ) -> _Snapshot:
     projection = state.projection
@@ -567,10 +617,6 @@ def _make_snapshot(
     selected_node = state.selected_node
     if type(selected_node) is not int and selected_node is not None:
         raise ValueError("selected node must be an integer or None")
-    if indicator_nodes and state.node_width < 6:
-        raise ValueError(
-            "node_width must be at least 6 for a collapsed-node indicator"
-        )
     if isinstance(logical_layout, FreeLogicalLayout):
         layout_nodes = [placement.node_id for placement in logical_layout.placements]
         expected = {coordinate.node_id for coordinate in state.free_coordinates}
@@ -580,7 +626,11 @@ def _make_snapshot(
     visible_ids = set(nodes)
     if set(layout_nodes) != expected or len(layout_nodes) != len(expected):
         raise ValueError("layout must contain exactly the graph nodes")
-    sizes = _display_sizes(state)
+    column_widths, node_widths = _effective_widths(state, logical_layout, indicator_nodes)
+    default_size, sizes, id_width = _display_sizes(state, node_widths)
+    if geometry is None:
+        occupied_widths = {column: max(width, id_width) for column, width in column_widths.items()}
+        geometry = _geometry_for_layout(state, logical_layout, sizes, default_size, occupied_widths)
     rectangles, width, height = _validated_rectangles(geometry, nodes, sizes)
     if projection is not None:
         edges = projection.edges
@@ -593,17 +643,27 @@ def _make_snapshot(
         ))
         if previous is not None and previous.forest is None and (
             previous.edges == edges and previous.rectangles == rectangles
-            and previous.node_width == state.node_width and previous.node_height == state.node_height
+            and previous.node_height == state.node_height
+            and (
+                (previous.node_width == state.node_width and previous.node_widths == node_widths)
+                or all(
+                    previous.node_widths.get(node, previous.node_width)
+                    == node_widths.get(node, state.node_width)
+                    for node in nodes
+                )
+            )
         ):
             free_routes = previous.free_routes
             canvas = previous.canvas
         else:
-            free_routes = _route_free_edges(rectangles, edges, state.node_width, state.node_height)
+            free_routes = _route_free_edges(
+                rectangles, edges, state.node_width, node_widths, state.node_height,
+            )
             canvas = _canvas_bounds(width, height, free_routes)
     wrapped = {
         node: _wrap_title(
             state.titles[node],
-            state.node_width - (_COMPACT_MIN_WIDTH if compact else (5 if node in indicator_nodes else 2)),
+            node_widths.get(node, state.node_width) - (_COMPACT_MIN_WIDTH if compact else (5 if node in indicator_nodes else 2)),
             state.node_height,
             compact=compact,
         )
@@ -619,6 +679,8 @@ def _make_snapshot(
         indicator_nodes,
         selected_node if selected_node in visible_ids else None,
         state.node_width,
+        state.column_widths,
+        node_widths,
         state.node_height,
         state.show_node_ids,
         dict(state.titles),
@@ -823,7 +885,8 @@ def _render_snapshot(
         rect = snapshot.rectangles[node]
         if crop is not None and not region.overlaps(Region(rect.x, rect.y, rect.width, rect.height)):
             continue
-        main_x, main_y = rect.x + rect.width - snapshot.node_width, rect.y
+        node_width = snapshot.node_widths.get(node, snapshot.node_width)
+        main_x, main_y = rect.x + rect.width - node_width, rect.y
         selected = node == snapshot.selected_node
         foreground = theme["text-color-selected" if selected else "text-color-normal"]
         color_key = f"node-color-{snapshot.colors[node]}"
@@ -843,11 +906,11 @@ def _render_snapshot(
             symbol_color = Color.parse(body_foreground).blend(Color.parse(background), 0.12).hex
             for index, row in enumerate(snapshot.wrapped_titles[node]):
                 y = main_y + index
-                put(main_x, y, " " * snapshot.node_width, style)
+                put(main_x, y, " " * node_width, style)
                 put(main_x + _COMPACT_TITLE_OFFSET, y, row, text_style)
             put(main_x + 1, main_y, snapshot.type_symbols[node], text_style + Style(color=symbol_color))
 
-            error_x = main_x + snapshot.node_width - _COMPACT_TRAILING_WIDTH
+            error_x = main_x + node_width - _COMPACT_TRAILING_WIDTH
             if snapshot.border_styles[node] == "tilde_error":
                 error_style = text_style + Style(bold=True) if colliding else _COMPACT_ERROR_STYLE
                 put(error_x, main_y, "×", error_style)
@@ -880,7 +943,7 @@ def _render_snapshot(
             top_junction, bottom_junction,
         ) = ("o",) * 8 if omitted else _BORDER_GLYPHS[node_border]
         if node in snapshot.indicator_nodes:
-            title_width = snapshot.node_width - 5
+            title_width = node_width - 5
             put(
                 main_x,
                 main_y,
@@ -891,10 +954,10 @@ def _render_snapshot(
                 y = main_y + 1 + index
                 put(main_x, y, vertical, border_style)
                 put(main_x + 1, y, row, style)
-                separator_x = main_x + snapshot.node_width - 4
+                separator_x = main_x + node_width - 4
                 put(separator_x, y, vertical, border_style)
                 put(separator_x + 1, y, "+".center(2), style)
-                put(main_x + snapshot.node_width - 1, y, vertical, border_style)
+                put(main_x + node_width - 1, y, vertical, border_style)
             put(
                 main_x,
                 main_y + snapshot.node_height + 1,
@@ -905,18 +968,18 @@ def _render_snapshot(
             put(
                 main_x,
                 main_y,
-                top_left + horizontal * (snapshot.node_width - 2) + top_right,
+                top_left + horizontal * (node_width - 2) + top_right,
                 border_style,
             )
             for index, row in enumerate(snapshot.wrapped_titles[node]):
                 y = main_y + 1 + index
                 put(main_x, y, vertical, border_style)
                 put(main_x + 1, y, row, style)
-                put(main_x + snapshot.node_width - 1, y, vertical, border_style)
+                put(main_x + node_width - 1, y, vertical, border_style)
             put(
                 main_x,
                 main_y + snapshot.node_height + 1,
-                bottom_left + horizontal * (snapshot.node_width - 2) + bottom_right,
+                bottom_left + horizontal * (node_width - 2) + bottom_right,
                 border_style,
             )
         if not omitted and not tilde:
@@ -1097,25 +1160,36 @@ def _calculate_layout(state: _ReadState) -> MindMapLogicalLayoutAPI | FreeLogica
 
 def _geometry_for_layout(
     state: _ReadState, logical_layout: MindMapLogicalLayoutAPI | FreeLogicalLayout,
+    sizes: dict[int, Size], default: Size, column_widths: dict[int, int],
 ) -> GeometryAPI:
-    sizes = _display_sizes(state)
     if isinstance(logical_layout, FreeLogicalLayout):
-        # Reserve a full envelope for each logical cell, including empty cells.
+        offsets: dict[int, int] = {}
+        if column_widths and state.free_coordinates:
+            first = min(node.x for node in state.free_coordinates)
+            last = max(node.x for node in state.free_coordinates)
+            columns = {placement.column for placement in logical_layout.placements}
+            columns.update(column - first for column in column_widths if first <= column <= last)
+            preceding_delta = 0
+            for column in sorted(columns):
+                offsets[column] = preceding_delta
+                preceding_delta += column_widths.get(first + column, default.width) - default.width
+
         rectangles = {}
         for placement in logical_layout.placements:
             if placement.node_id not in sizes:
                 continue
             size = sizes[placement.node_id]
+            x = placement.column * (default.width + 4) + offsets.get(placement.column, 0)
             rectangles[placement.node_id] = Rect(
-                placement.column * (size.width + 4), placement.row * size.height,
-                size.width, size.height,
+                x, placement.row * size.height, size.width, size.height,
             )
         width = max((rect.x + rect.width for rect in rectangles.values()), default=0)
         height = max((rect.y + rect.height for rect in rectangles.values()), default=0)
         return _StaticGeometry(Geometry(rectangles, width, height))
 
-    occupied_width = next(iter(sizes.values())).width if sizes else state.node_width
-    return calculate_geometry(logical_layout.layout, sizes, node_width=occupied_width)
+    return calculate_geometry(
+        logical_layout.layout, sizes, node_width=default.width, column_widths=column_widths,
+    )
 
 
 class _Visualization:
@@ -1191,17 +1265,17 @@ class _Visualization:
             logical_layout = _calculate_layout(state) if placement_changed else previous.logical_layout
             if placement_changed or (
                 state.node_width != previous.node_width
+                or state.column_widths != previous.column_widths
                 or state.node_height != previous.node_height
                 or (forest is None and state.nodes != previous.nodes)
                 or (forest is not None and state.show_node_ids != previous.show_node_ids)
             ):
-                geometry = _geometry_for_layout(state, logical_layout)
+                geometry = None
             else:
                 geometry = _StaticGeometry(
                     Geometry(dict(previous.rectangles), previous.width, previous.height)
                 )
 
-        assert geometry is not None
         self._snapshot = _make_snapshot(state, logical_layout, geometry, previous)
 
     def _read_snapshot(self) -> _Snapshot:
@@ -1238,10 +1312,9 @@ def open_visualization(
         )
         if state.projection is None or logical_layout is None:
             placement = _calculate_layout(state)
-            geometry = _geometry_for_layout(state, placement)
+            geometry = None
         else:
             placement = logical_layout
-        assert geometry is not None
         snapshot = _make_snapshot(state, placement, geometry)
     except ValueError:
         raise

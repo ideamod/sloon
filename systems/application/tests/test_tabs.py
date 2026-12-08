@@ -340,3 +340,102 @@ def test_sloon_link_errors_and_tab_limit_leave_existing_tabs_intact(tmp_path):
                 assert app._active_tab is active
 
         asyncio.run(exercise())
+
+
+def test_column_widths_are_shared_by_tabs_and_scoped_by_container_and_layout(tmp_path):
+    path = tmp_path / "widths.sloon"
+    with closing(Storage.initialize(path)) as storage:
+        connection = storage.connection()
+        nodes = Nodes(connection)
+        graph_ui = open_graph_ui(connection)
+        folder = nodes.create_node(type="container", title="Folder")
+        first = nodes.create_node(container_id=str(folder), free_x="-2", free_y="0")
+        second = nodes.create_node(container_id=str(folder), free_x="0", free_y="0")
+        peer = nodes.create_node(container_id=str(folder), free_x="-2", free_y="1")
+        nodes.connect(first, second)
+        graph_ui.set_active_container_id(str(folder))
+        graph_ui.select_node(first)
+        app = SloonApp(nodes, graph_ui, path, connection)
+
+        async def exercise():
+            async with app.run_test() as pilot:
+                canvas = app._graph._canvas
+                baseline = canvas._snapshot
+                assert baseline.rectangles[first].width == baseline.rectangles[peer].width == 12
+                assert baseline.rectangles[second].x == 16
+
+                await command(pilot, "tabnew")
+                before = canvas._snapshot
+                await command(pilot, "wc20")
+                resized = canvas._snapshot
+                assert resized.logical_layout == before.logical_layout
+                assert resized.selected_node == first
+                assert resized.rectangles[first].width == resized.rectangles[peer].width == 20
+                assert resized.rectangles[second].x == 24
+                assert canvas.render().plain.splitlines()[1][23] == "▶"
+                await pilot.press("l")
+                await command(pilot, "wc16")
+                assert canvas._snapshot.selected_node == second
+
+                await pilot.press("1")
+                assert canvas._snapshot.selected_node == first
+                assert canvas._snapshot.rectangles[first].width == 20
+                assert canvas._snapshot.rectangles[second].width == 16
+                await command(pilot, "w10")
+                assert canvas._snapshot.rectangles[first].width == 20
+                assert canvas._snapshot.rectangles[second].width == 16
+                await command(pilot, "wc")
+                assert canvas._snapshot.rectangles[first].width == 10
+                assert canvas._snapshot.rectangles[second].width == 16
+                await command(pilot, "wc3")
+                await pilot.press("alt+left")
+                await command(pilot, "wc2")
+                assert canvas._snapshot.rectangles[first].width == 3
+                await pilot.press("alt+right")
+                assert canvas._snapshot.rectangles[first].width == 4
+
+                await command(pilot, "layout free")
+                before = canvas._snapshot
+                assert before.rectangles[first].width == 10
+                assert before.rectangles[second].x == 28
+                await command(pilot, "wc18")
+                resized = canvas._snapshot
+                assert resized.logical_layout == before.logical_layout
+                assert resized.selected_node == first
+                assert resized.rectangles[first].width == resized.rectangles[peer].width == 18
+                assert resized.rectangles[second].x == 36
+                assert resized.free_routes[0].points == ((17, 0), (36, 0))
+                await pilot.press("right")
+                moved = canvas._snapshot
+                assert moved.selected_node == first
+                assert moved.rectangles[first].width == 10
+                assert moved.rectangles[peer].width == 18
+                assert nodes.get(first, "free_x") == "-1"
+                await pilot.press("left")
+                assert canvas._snapshot.rectangles[first].width == 18
+
+                await command(pilot, "wc3")
+                await pilot.press("alt+left")
+                assert canvas._snapshot.rectangles[first].width == 8
+                await pilot.press("alt+right")
+                assert canvas._snapshot.rectangles[first].width == 9
+                await pilot.press("q")
+                assert canvas._snapshot.rectangles[folder].width == 10
+                await command(pilot, "wc15")
+                assert canvas._snapshot.rectangles[folder].width == 15
+                await pilot.press("g")
+                assert canvas._snapshot.selected_node is None
+                await pilot.press("alt+right", "alt+left")
+                assert graph_ui.get_column_widths(str(folder), "free") == {-2: 9}
+
+        asyncio.run(exercise())
+
+    with closing(Storage.open(path)) as storage:
+        connection = storage.connection()
+        graph_ui = open_graph_ui(connection)
+        assert graph_ui.get_column_widths("", "mind-map") == {0: 15}
+        assert graph_ui.get_column_widths(str(folder), "mind-map") == {0: 4, 1: 16}
+        assert graph_ui.get_column_widths(str(folder), "free") == {-2: 9}
+        assert graph_ui.get_column_widths("", "free") == {}
+        restarted = SloonApp(Nodes(connection), graph_ui, path, connection)
+        assert restarted._graph._canvas._snapshot.rectangles[first].width == 9

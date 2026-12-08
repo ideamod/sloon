@@ -73,6 +73,29 @@ class GraphUIAPI(Protocol):
         """
         ...
 
+    def get_column_widths(self, container_id: str, layout_id: str) -> dict[int, int]:
+        """Return a copy of the custom widths for the exact container and layout.
+
+        Use "" for root and "mind-map" or "free" for layout. Mind Map uses
+        global logical column indices and Free Layout uses signed free_x
+        coordinates. A missing table or scope returns an empty dictionary
+        without modifying the workspace. Settings are shared by all views
+        backed by the same workspace database.
+        """
+        ...
+
+    def set_column_width(
+        self, container_id: str, layout_id: str, column: int, width: int | None,
+    ) -> None:
+        """Set a custom width of at least three cells, or remove it with None.
+
+        Use the same scope as get_column_widths. Reject invalid scope,
+        non-integer columns, and invalid widths with ValueError. Affect only
+        the specified column and leave the workspace default intact. Join
+        an active transaction or commit before returning.
+        """
+        ...
+
     def get_node_height(self) -> int:
         """Return the persisted number of interior node text rows.
 
